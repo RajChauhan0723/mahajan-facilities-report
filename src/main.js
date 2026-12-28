@@ -160,10 +160,11 @@ function updateAutosaveIndicator() {
 }
 
 function updateHistoryBadge() {
+  const count = state.reportHistory.length;
   const badge = document.getElementById('history-badge-count');
-  if (badge) {
-    badge.textContent = state.reportHistory.length;
-  }
+  if (badge) badge.textContent = count;
+  const sidebarBadge = document.getElementById('sidebar-history-count');
+  if (sidebarBadge) sidebarBadge.textContent = count;
 }
 
 function setSidebarOpen(isOpen) {
@@ -172,6 +173,7 @@ function setSidebarOpen(isOpen) {
   const backdrop = document.getElementById('sidebar-backdrop');
   if (sidebar) sidebar.classList.toggle('open', isOpen);
   if (backdrop) backdrop.classList.toggle('open', isOpen);
+  document.body.classList.toggle('drawer-open', isOpen && window.innerWidth < 1024);
 }
 
 async function switchSite(nextSiteId) {
@@ -203,6 +205,7 @@ async function switchSite(nextSiteId) {
   state.expandedFloors = new Set([nextSite.floors[0].id]);
   state.lastGeneratedPdf = null;
   state.isSidebarOpen = false;
+  document.body.classList.remove('drawer-open');
 
   refreshEntireUI();
   const stats = getStats();
@@ -325,13 +328,13 @@ function renderApp() {
       <!-- Mobile Backdrop for Sidebar Drawer -->
       <div id="sidebar-backdrop" class="sidebar-backdrop ${state.isSidebarOpen ? 'open' : ''}"></div>
 
-      <!-- Sites Sidebar Navigation -->
+      <!-- Sites Slide-Out Sidebar Navigation -->
       <aside id="sites-sidebar" class="sites-sidebar ${state.isSidebarOpen ? 'open' : ''}" aria-label="Sites Navigation">
         <div class="sidebar-brand">
           <img src="/logo.png?v=6" alt="Mahajan Facilities" class="sidebar-logo-img" width="40" height="40" />
           <div class="sidebar-brand-text">
             <strong>Mahajan Facilities</strong>
-            <span>Site Selector</span>
+            <span>Menu & Sites</span>
           </div>
           <button type="button" id="btn-close-sidebar" class="sidebar-close-btn" aria-label="Close Sites Menu">&times;</button>
         </div>
@@ -341,6 +344,31 @@ function renderApp() {
           ${renderSidebarSites()}
         </nav>
 
+        <div class="sidebar-divider"></div>
+
+        <div class="sidebar-section-label">APP TOOLS</div>
+        <div class="sidebar-tools-list">
+          <button type="button" id="btn-sidebar-history" class="sidebar-tool-item">
+            <span class="sidebar-tool-icon">📜</span>
+            <span class="sidebar-tool-label">Past Reports</span>
+            <span class="sidebar-tool-badge" id="sidebar-history-count">${state.reportHistory.length}</span>
+          </button>
+
+          ${
+            isStandaloneApp
+              ? `<div class="sidebar-tool-status"><span>📱</span><span>App Installed on Phone</span></div>`
+              : `<button type="button" id="btn-install-app" class="sidebar-tool-item sidebar-tool-gold">
+                  <span class="sidebar-tool-icon">📲</span>
+                  <span class="sidebar-tool-label">Install on Phone</span>
+                 </button>`
+          }
+
+          <button type="button" id="btn-cloud-guide" class="sidebar-tool-item">
+            <span class="sidebar-tool-icon">🌐</span>
+            <span class="sidebar-tool-label">Access Anywhere</span>
+          </button>
+        </div>
+
         <div class="sidebar-footer-note">
           Har site ka date-wise data aur PDF report history alag store hota hai.
         </div>
@@ -348,56 +376,66 @@ function renderApp() {
 
       <!-- Main Workspace -->
       <div class="app-main-area">
-        <!-- Top Header Banner -->
+        <!-- Crisp Native-Style Top Header -->
         <header class="app-header">
           <div class="container">
             <div class="header-inner">
-              <div class="brand-section">
-                <button type="button" id="btn-open-sidebar" class="btn-menu-toggle" aria-label="Open Sites Menu">
-                  <span class="menu-bars">☰</span>
-                  <span class="menu-label">Sites</span>
-                </button>
-                <img src="/logo.png?v=6" alt="Mahajan Facilities" class="brand-logo-img" width="54" height="54" fetchpriority="high" decoding="sync" />
-                <div class="brand-titles">
-                  <h1>Mahajan Facilities</h1>
-                  <p>Daily Housekeeping Cleaning Report</p>
-                  <div class="active-site-pill">📍 ${site.name}</div>
+              <!-- Row 1: Hamburger + Brand/Active Site + Quick History -->
+              <div class="header-top-row">
+                <div class="brand-section">
+                  <button type="button" id="btn-open-sidebar" class="btn-menu-toggle" aria-label="Open Sites Menu">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+                      <line x1="3" y1="6" x2="21" y2="6"></line>
+                      <line x1="3" y1="12" x2="21" y2="12"></line>
+                      <line x1="3" y1="18" x2="21" y2="18"></line>
+                    </svg>
+                  </button>
+                  <img src="/logo.png?v=6" alt="Mahajan Facilities" class="brand-logo-img" width="42" height="42" fetchpriority="high" decoding="sync" />
+                  <div class="brand-titles">
+                    <h1>Mahajan Facilities</h1>
+                    <p class="brand-subtitle-desktop">Daily Housekeeping Cleaning Report</p>
+                    <div class="active-site-pill" title="${site.name}">
+                      <span class="site-pill-dot" aria-hidden="true"></span>
+                      <span class="site-pill-name">${site.name}</span>
+                    </div>
+                  </div>
                 </div>
-              </div>
 
-              <div class="header-actions">
-                <!-- Past Reports History Button -->
-                <button id="btn-open-history" class="btn-header-gold">
-                  <span>📜</span> Past Reports (<span id="history-badge-count">${state.reportHistory.length}</span>)
-                </button>
+                <!-- Right side quick controls (History + Date on desktop) -->
+                <div class="header-actions-inline">
+                  <button type="button" id="btn-open-history" class="btn-header-gold" aria-label="Past Reports">
+                    <span class="history-btn-icon">📜</span>
+                    <span class="history-btn-text">Past Reports</span>
+                    <span class="history-count-pill" id="history-badge-count">${state.reportHistory.length}</span>
+                  </button>
 
-                <!-- PWA Mobile App Install Controls -->
-                ${
-                  isStandaloneApp
-                    ? `<span class="badge-standalone">📱 App Installed</span>`
-                    : `<button id="btn-install-app" class="btn-install-app">
-                        <span>📲</span> Install on Phone
-                       </button>`
-                }
-
-                <button id="btn-cloud-guide" class="btn-header-outline">
-                  <span>🌐</span> Access Anywhere
-                </button>
-
-                <!-- Date Picker Card -->
-                <div class="date-picker-card">
-                  <label for="report-date-input">Report Date:</label>
-                  <div class="date-input-wrapper">
+                  <div class="date-picker-card date-picker-desktop">
+                    <label for="report-date-input-desktop">Report Date</label>
                     <input
                       type="date"
-                      id="report-date-input"
+                      id="report-date-input-desktop"
                       class="date-input"
+                      data-role="report-date"
                       value="${state.reportDate}"
                       max="2099-12-31"
                       required
                     />
                   </div>
                 </div>
+              </div>
+
+              <!-- Row 2 (Mobile only): Full-width cleanly aligned Report Date bar -->
+              <div class="date-picker-card date-picker-mobile">
+                <label for="report-date-input">📅 Report Date</label>
+                <input
+                  type="date"
+                  id="report-date-input"
+                  class="date-input"
+                  data-role="report-date"
+                  value="${state.reportDate}"
+                  max="2099-12-31"
+                  required
+                />
               </div>
             </div>
           </div>
@@ -428,9 +466,9 @@ function renderApp() {
               <div class="status-dot"></div>
               <span id="autosave-text">${site.name} — Draft for ${displayDate} saved locally</span>
             </div>
-            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-              <button id="btn-start-fresh" class="btn-ghost-sm" style="color: var(--navy-800); border-color: var(--gold-500); font-weight: 800;">➕ Start New Sheet</button>
-              <button id="btn-clear-all" class="btn-ghost-sm" style="color: var(--danger); font-weight: 700;">Clear This Day</button>
+            <div class="autosave-actions">
+              <button id="btn-start-fresh" class="btn-ghost-sm btn-autosave-new">➕ Start New Sheet</button>
+              <button id="btn-clear-all" class="btn-ghost-sm btn-autosave-clear">Clear This Day</button>
             </div>
           </div>
 
@@ -460,11 +498,11 @@ function renderApp() {
     <div class="sticky-action-bar">
       <div class="action-bar-inner">
         <div class="action-bar-stats">
-          <span class="stat-chip" id="bar-site-chip">📍 ${site.name}</span>
+          <span class="stat-chip stat-chip-site" id="bar-site-chip">📍 ${site.name}</span>
           <span class="stat-chip" id="bar-total-chip">📸 ${stats.grandTotal} Photos</span>
-          <span class="stat-chip" id="bar-floors-chip">🏢 ${stats.floorsWithPhotos}/${totalFloors} Floors</span>
+          <span class="stat-chip" id="bar-floors-chip">🏢 ${stats.floorsWithPhotos}/${totalFloors}</span>
         </div>
-        <div class="action-bar-buttons">
+        <div class="action-bar-buttons ${state.lastGeneratedPdf ? 'has-download' : ''}">
           <button id="btn-generate-pdf" class="btn-primary-generate" ${stats.grandTotal === 0 ? 'title="Upload at least 1 photo to generate PDF"' : ''}>
             <span>📄</span> Generate Daily PDF
           </button>
@@ -875,6 +913,14 @@ function attachGlobalDocumentListeners() {
   if (globalListenersAttached) return;
   globalListenersAttached = true;
 
+  // Close drawer or open modal on Escape key
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (state.isSidebarOpen) setSidebarOpen(false);
+      document.querySelectorAll('.modal-overlay.active').forEach((m) => m.classList.remove('active'));
+    }
+  });
+
   document.addEventListener('click', async (e) => {
     // 1. Sidebar Site Switch
     const siteBtn = e.target.closest('[data-action="select-site"]');
@@ -980,18 +1026,41 @@ function attachGlobalDocumentListeners() {
  * Attach DOM Event Handlers (re-bound after renderApp)
  */
 function attachEventListeners() {
-  // Mobile Sidebar Toggle
+  // Mobile Sidebar Toggle + swipe-left to close
   const btnOpenSidebar = document.getElementById('btn-open-sidebar');
   const btnCloseSidebar = document.getElementById('btn-close-sidebar');
   const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+  const sidebarEl = document.getElementById('sites-sidebar');
 
   if (btnOpenSidebar) btnOpenSidebar.addEventListener('click', () => setSidebarOpen(true));
   if (btnCloseSidebar) btnCloseSidebar.addEventListener('click', () => setSidebarOpen(false));
   if (sidebarBackdrop) sidebarBackdrop.addEventListener('click', () => setSidebarOpen(false));
 
-  // Date Picker change -> Site + Date Isolated Session Switcher
-  const dateInput = document.getElementById('report-date-input');
-  if (dateInput) {
+  if (sidebarEl) {
+    let touchStartX = null;
+    sidebarEl.addEventListener(
+      'touchstart',
+      (e) => {
+        touchStartX = e.touches[0]?.clientX ?? null;
+      },
+      { passive: true }
+    );
+    sidebarEl.addEventListener(
+      'touchend',
+      (e) => {
+        if (touchStartX === null) return;
+        const touchEndX = e.changedTouches[0]?.clientX ?? touchStartX;
+        if (touchStartX - touchEndX > 60 && window.innerWidth < 1024) {
+          setSidebarOpen(false);
+        }
+        touchStartX = null;
+      },
+      { passive: true }
+    );
+  }
+
+  // Date Picker change (both mobile & desktop inputs) -> Site + Date Isolated Session Switcher
+  document.querySelectorAll('[data-role="report-date"]').forEach((dateInput) => {
     dateInput.addEventListener('change', async (e) => {
       const site = getActiveSite();
       const oldDate = state.reportDate;
@@ -1015,7 +1084,7 @@ function attachEventListeners() {
       state.lastGeneratedPdf = null;
       refreshEntireUI();
     });
-  }
+  });
 
   // Start Fresh Sheet for the current site & date
   const btnStartFresh = document.getElementById('btn-start-fresh');
@@ -1030,24 +1099,29 @@ function attachEventListeners() {
     });
   }
 
-  // History Modal Toggle
+  // History Modal Toggle (both top bar button & sidebar tool item)
   const btnOpenHistory = document.getElementById('btn-open-history');
+  const btnSidebarHistory = document.getElementById('btn-sidebar-history');
   const modalHistory = document.getElementById('modal-history');
   const btnCloseHistoryModal = document.getElementById('btn-close-history-modal');
   const btnCloseHistory = document.getElementById('btn-close-history');
 
-  if (btnOpenHistory && modalHistory) {
-    btnOpenHistory.addEventListener('click', async () => {
-      state.reportHistory = await getReportHistory(state.siteId);
-      state.historyFilterDate = '';
-      const listContainer = document.getElementById('history-list-container');
-      if (listContainer) listContainer.innerHTML = renderHistoryList('');
-      const filterInput = document.getElementById('history-filter-date');
-      if (filterInput) filterInput.value = '';
-      updateHistoryBadge();
-      modalHistory.classList.add('active');
-    });
+  const openHistoryModal = async () => {
+    setSidebarOpen(false);
+    state.reportHistory = await getReportHistory(state.siteId);
+    state.historyFilterDate = '';
+    const listContainer = document.getElementById('history-list-container');
+    if (listContainer) listContainer.innerHTML = renderHistoryList('');
+    const filterInput = document.getElementById('history-filter-date');
+    if (filterInput) filterInput.value = '';
+    updateHistoryBadge();
+    if (modalHistory) modalHistory.classList.add('active');
+  };
 
+  if (btnOpenHistory) btnOpenHistory.addEventListener('click', openHistoryModal);
+  if (btnSidebarHistory) btnSidebarHistory.addEventListener('click', openHistoryModal);
+
+  if (modalHistory) {
     [btnCloseHistoryModal, btnCloseHistory].forEach((btn) => {
       if (btn) btn.addEventListener('click', () => modalHistory.classList.remove('active'));
     });
@@ -1088,6 +1162,7 @@ function attachEventListeners() {
 
   if (btnInstallApp) {
     btnInstallApp.addEventListener('click', async () => {
+      setSidebarOpen(false);
       if (deferredInstallPrompt) {
         deferredInstallPrompt.prompt();
         const { outcome } = await deferredInstallPrompt.userChoice;
@@ -1126,7 +1201,10 @@ function attachEventListeners() {
   const btnCloseCloudGuide = document.getElementById('btn-close-cloud-guide');
 
   if (btnCloudGuide && modalCloud) {
-    btnCloudGuide.addEventListener('click', () => modalCloud.classList.add('active'));
+    btnCloudGuide.addEventListener('click', () => {
+      setSidebarOpen(false);
+      modalCloud.classList.add('active');
+    });
     [btnCloseCloudModal, btnCloseCloudGuide].forEach((btn) => {
       if (btn) btn.addEventListener('click', () => modalCloud.classList.remove('active'));
     });
@@ -1492,7 +1570,7 @@ function updateGlobalStatsUI() {
   if (chipTot) chipTot.textContent = `📸 ${stats.grandTotal} Photos`;
 
   const chipFloors = document.getElementById('bar-floors-chip');
-  if (chipFloors) chipFloors.textContent = `🏢 ${stats.floorsWithPhotos}/${totalFloors} Floors`;
+  if (chipFloors) chipFloors.textContent = `🏢 ${stats.floorsWithPhotos}/${totalFloors}`;
 
   const btnGen = document.getElementById('btn-generate-pdf');
   if (btnGen) {
@@ -1588,6 +1666,8 @@ async function handleGeneratePdfClick() {
     }
 
     if (btnDownload) btnDownload.style.display = 'inline-flex';
+    const actionBtns = document.querySelector('.action-bar-buttons');
+    if (actionBtns) actionBtns.classList.add('has-download');
     if (modalSuccess) modalSuccess.classList.add('active');
 
     showToast(`${site.name} PDF generated & saved to History!`, 'success');
