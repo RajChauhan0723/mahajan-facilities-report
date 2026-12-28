@@ -1,66 +1,44 @@
 import './style.css';
-import { 
-  saveDraft, 
-  loadDraft, 
-  clearDraft, 
+import {
+  SITES_CONFIG,
+  DEFAULT_SITE_ID,
+  getSiteById,
+  createEmptyFloors,
+  reconcileFloorsForSite
+} from './sites.js';
+import {
+  saveActiveSite,
+  getLastActiveSite,
+  saveDraft,
+  loadDraft,
+  clearDraft,
   getLastActiveDate,
-  saveReportToHistory, 
-  getReportHistory, 
-  deleteReportFromHistory, 
-  clearAllReportHistory 
+  saveReportToHistory,
+  getReportHistory,
+  deleteReportFromHistory
 } from './db.js';
 import { processImageFile, formatBytes } from './imageProcessor.js';
 import { generateDailyReportPDF, formatDisplayDate } from './pdfGenerator.js';
 
-// Configuration & 12 Building Floor Definitions (Ground to 11th Floor)
-const FLOORS_CONFIG = [
-  { id: 'ground', name: 'Ground Floor' },
-  { id: '1st', name: '1st Floor' },
-  { id: '2nd', name: '2nd Floor' },
-  { id: '3rd', name: '3rd Floor' },
-  { id: '4th', name: '4th Floor' },
-  { id: '5th', name: '5th Floor' },
-  { id: '6th', name: '6th Floor' },
-  { id: '7th', name: '7th Floor' },
-  { id: '8th', name: '8th Floor' },
-  { id: '9th', name: '9th Floor' },
-  { id: '10th', name: '10th Floor' },
-  { id: '11th', name: '11th Floor' }
-];
-
-const MAX_PHOTOS_PER_SECTION = 20;
-
-/**
- * Reconciles saved draft floors to current 12 building floors (Ground to 11th)
- */
-function reconcileFloors(savedFloors) {
-  if (!Array.isArray(savedFloors)) return null;
-  return FLOORS_CONFIG.map((cfg) => {
-    const found = savedFloors.find((f) => f.id === cfg.id);
-    return found ? { ...found, name: cfg.name } : { id: cfg.id, name: cfg.name, generalPhotos: [], washroomPhotos: [] };
-  });
-}
-
 // Application State
 const state = {
+  siteId: DEFAULT_SITE_ID,
   reportDate: getTodayYMD(),
-  floors: FLOORS_CONFIG.map((f) => ({
-    id: f.id,
-    name: f.name,
-    generalPhotos: [],
-    washroomPhotos: []
-  })),
-  expandedFloors: new Set([FLOORS_CONFIG[0].id]), // Ground floor open by default
+  floors: createEmptyFloors(getSiteById(DEFAULT_SITE_ID)),
+  expandedFloors: new Set(['ground']),
   lastGeneratedPdf: null,
   isGenerating: false,
-  activeLightboxImg: null,
-  reportHistory: [], // Stored past days' reports
-  historyFilterDate: '' // Filter for past reports modal
+  isSidebarOpen: false,
+  reportHistory: [], // Stored past days' reports for the active site
+  historyFilterDate: ''
 };
+
+let globalListenersAttached = false;
 
 // PWA Install State
 let deferredInstallPrompt = null;
-const isStandaloneApp = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+const isStandaloneApp =
+  window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
 
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
@@ -78,9 +56,30 @@ window.addEventListener('appinstalled', () => {
   if (btnInstall) btnInstall.style.display = 'none';
 });
 
-/**
- * Returns today's date in YYYY-MM-DD
- */
+function getActiveSite() {
+  return getSiteById(state.siteId);
+}
+
+function getFloorSectionPhotos(floor, sectionKey) {
+  if (sectionKey === 'single') {
+    if (!Array.isArray(floor.photos)) floor.photos = [];
+    return floor.photos;
+  }
+  if (sectionKey === 'general') {
+    if (!Array.isArray(floor.generalPhotos)) floor.generalPhotos = [];
+    return floor.generalPhotos;
+  }
+  if (!Array.isArray(floor.washroomPhotos)) floor.washroomPhotos = [];
+  return floor.washroomPhotos;
+}
+
+function getFloorTotalCount(site, floor) {
+  if (site.mode === 'single') {
+    return (floor.photos || []).length;
+  }
+  return (floor.generalPhotos || []).length + (floor.washroomPhotos || []).length;
+}
+
 function getTodayYMD() {
   const now = new Date();
   const year = now.getFullYear();
@@ -89,9 +88,6 @@ function getTodayYMD() {
   return `${year}-${month}-${day}`;
 }
 
-/**
- * Shows a brief toast notification
- */
 function showToast(message, type = 'info') {
   const container = document.getElementById('toast-container');
   if (!container) return;
@@ -114,21 +110,25 @@ function showToast(message, type = 'info') {
   }, 4000);
 }
 
-/**
- * Recalculates stats from state
- */
 function getStats() {
+  const site = getActiveSite();
   let totalGeneral = 0;
   let totalWashroom = 0;
+  let grandTotal = 0;
   let floorsWithPhotos = 0;
 
   state.floors.forEach((f) => {
-    const gen = f.generalPhotos.length;
-    const wash = f.washroomPhotos.length;
-    totalGeneral += gen;
-    totalWashroom += wash;
-    if (gen > 0 || wash > 0) {
-      floorsWithPhotos++;
+    if (site.mode === 'single') {
+      const count = (f.photos || []).length;
+      grandTotal += count;
+      if (count > 0) floorsWithPhotos++;
+    } else {
+      const gen = (f.generalPhotos || []).length;
+      const wash = (f.washroomPhotos || []).length;
+      totalGeneral += gen;
+      totalWashroom += wash;
+      grandTotal += gen + wash;
+      if (gen > 0 || wash > 0) floorsWithPhotos++;
     }
   });
 
@@ -137,16 +137,13 @@ function getStats() {
     floorsWithPhotos,
     totalGeneral,
     totalWashroom,
-    grandTotal: totalGeneral + totalWashroom
+    grandTotal
   };
 }
 
-/**
- * Auto-saves current date's state to IndexedDB
- */
 async function autoSaveState() {
   try {
-    await saveDraft(state.reportDate, state.floors);
+    await saveDraft(state.siteId, state.reportDate, state.floors);
     updateAutosaveIndicator();
   } catch (err) {
     console.error('Error auto-saving:', err);
@@ -156,8 +153,9 @@ async function autoSaveState() {
 function updateAutosaveIndicator() {
   const el = document.getElementById('autosave-text');
   if (el) {
+    const site = getActiveSite();
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    el.textContent = `Draft for ${formatDisplayDate(state.reportDate)} saved locally (${time})`;
+    el.textContent = `${site.name} — Draft for ${formatDisplayDate(state.reportDate)} saved locally (${time})`;
   }
 }
 
@@ -168,150 +166,303 @@ function updateHistoryBadge() {
   }
 }
 
+function setSidebarOpen(isOpen) {
+  state.isSidebarOpen = isOpen;
+  const sidebar = document.getElementById('sites-sidebar');
+  const backdrop = document.getElementById('sidebar-backdrop');
+  if (sidebar) sidebar.classList.toggle('open', isOpen);
+  if (backdrop) backdrop.classList.toggle('open', isOpen);
+}
+
+async function switchSite(nextSiteId) {
+  if (!nextSiteId || nextSiteId === state.siteId) {
+    setSidebarOpen(false);
+    return;
+  }
+
+  const nextSite = getSiteById(nextSiteId);
+
+  // 1. Save current site's active date sheet
+  await saveDraft(state.siteId, state.reportDate, state.floors);
+
+  // 2. Switch active site and persist choice
+  state.siteId = nextSite.id;
+  await saveActiveSite(nextSite.id);
+
+  // 3. Load target site's last active date (or today) and its isolated draft
+  const savedDate = await getLastActiveDate(nextSite.id);
+  state.reportDate = savedDate || getTodayYMD();
+
+  const draft = await loadDraft(nextSite.id, state.reportDate);
+  const reconciled = draft ? reconcileFloorsForSite(nextSite, draft.floors) : null;
+  state.floors = reconciled || createEmptyFloors(nextSite);
+
+  // 4. Load site-scoped report history
+  state.reportHistory = await getReportHistory(nextSite.id);
+  state.historyFilterDate = '';
+  state.expandedFloors = new Set([nextSite.floors[0].id]);
+  state.lastGeneratedPdf = null;
+  state.isSidebarOpen = false;
+
+  refreshEntireUI();
+  const stats = getStats();
+  if (stats.grandTotal > 0) {
+    showToast(`Switched to ${nextSite.name} (${stats.grandTotal} photos loaded).`, 'info');
+  } else {
+    showToast(`Switched to ${nextSite.name}.`, 'info');
+  }
+}
+
+function renderSidebarSites() {
+  return SITES_CONFIG.map((site) => {
+    const isActive = site.id === state.siteId;
+    const icon = site.mode === 'single' ? '🏢' : '🏫';
+    return `
+      <button
+        type="button"
+        class="sidebar-site-item ${isActive ? 'active' : ''}"
+        data-action="select-site"
+        data-site-id="${site.id}"
+        aria-current="${isActive ? 'page' : 'false'}"
+      >
+        <span class="sidebar-site-icon">${icon}</span>
+        <span class="sidebar-site-info">
+          <span class="sidebar-site-name">${site.name}</span>
+          <span class="sidebar-site-meta">${site.subtitle}</span>
+        </span>
+        ${isActive ? '<span class="sidebar-active-dot" aria-hidden="true"></span>' : ''}
+      </button>
+    `;
+  }).join('');
+}
+
+function renderKpiCards(site, stats, displayDate) {
+  const firstFloor = site.floors[0]?.name || 'Ground Floor';
+  const lastFloor = site.floors[site.floors.length - 1]?.name || '';
+  const floorRange = `${firstFloor.replace(' Floor', '')} to ${lastFloor}`;
+  const totalCap = site.floors.length * site.maxPhotosPerFloor;
+
+  if (site.mode === 'single') {
+    return `
+      <div class="kpi-card">
+        <span class="kpi-label">Report Date</span>
+        <span class="kpi-value" id="kpi-date-val">${displayDate}</span>
+        <span class="kpi-sub">Inspection Day</span>
+      </div>
+
+      <div class="kpi-card">
+        <span class="kpi-label">Total Floors</span>
+        <span class="kpi-value">${site.floors.length}</span>
+        <span class="kpi-sub">${floorRange}</span>
+      </div>
+
+      <div class="kpi-card kpi-accent-blue">
+        <span class="kpi-label">Floors Done</span>
+        <span class="kpi-value" id="kpi-floors-done-val">${stats.floorsWithPhotos}/${site.floors.length}</span>
+        <span class="kpi-sub">With Photos</span>
+      </div>
+
+      <div class="kpi-card kpi-accent-teal">
+        <span class="kpi-label">Per Floor Limit</span>
+        <span class="kpi-value">${site.maxPhotosPerFloor}</span>
+        <span class="kpi-sub">Single Section</span>
+      </div>
+
+      <div class="kpi-card">
+        <span class="kpi-label">Total Uploaded</span>
+        <span class="kpi-value" id="kpi-total-val">${stats.grandTotal}</span>
+        <span class="kpi-sub">Cap: ${totalCap} photos</span>
+      </div>
+    `;
+  }
+
+  const perSectionCap = site.floors.length * site.maxPhotosPerSection;
+  return `
+    <div class="kpi-card">
+      <span class="kpi-label">Report Date</span>
+      <span class="kpi-value" id="kpi-date-val">${displayDate}</span>
+      <span class="kpi-sub">Inspection Day</span>
+    </div>
+
+    <div class="kpi-card">
+      <span class="kpi-label">Total Floors</span>
+      <span class="kpi-value">${site.floors.length}</span>
+      <span class="kpi-sub">${floorRange}</span>
+    </div>
+
+    <div class="kpi-card kpi-accent-blue">
+      <span class="kpi-label">General Photos</span>
+      <span class="kpi-value" id="kpi-general-val">${stats.totalGeneral}</span>
+      <span class="kpi-sub">Max ${perSectionCap} total</span>
+    </div>
+
+    <div class="kpi-card kpi-accent-teal">
+      <span class="kpi-label">Washroom Photos</span>
+      <span class="kpi-value" id="kpi-washroom-val">${stats.totalWashroom}</span>
+      <span class="kpi-sub">Max ${perSectionCap} total</span>
+    </div>
+
+    <div class="kpi-card">
+      <span class="kpi-label">Total Uploaded</span>
+      <span class="kpi-value" id="kpi-total-val">${stats.grandTotal}</span>
+      <span class="kpi-sub">Cap: ${totalCap} photos</span>
+    </div>
+  `;
+}
+
 /**
  * Main Render Application Shell
  */
 function renderApp() {
   const app = document.getElementById('app');
+  const site = getActiveSite();
   const stats = getStats();
   const displayDate = formatDisplayDate(state.reportDate);
+  const totalFloors = site.floors.length;
 
   app.innerHTML = `
-    <!-- Top Header Banner -->
-    <header class="app-header">
-      <div class="container">
-        <div class="header-inner">
-          <div class="brand-section">
-            <img src="/logo.png?v=6" alt="Mahajan Facilities" class="brand-logo-img" width="54" height="54" fetchpriority="high" decoding="sync" />
-            <div class="brand-titles">
-              <h1>Mahajan Facilities</h1>
-              <p>Daily Housekeeping Cleaning Report</p>
-            </div>
+    <div class="app-shell">
+      <!-- Mobile Backdrop for Sidebar Drawer -->
+      <div id="sidebar-backdrop" class="sidebar-backdrop ${state.isSidebarOpen ? 'open' : ''}"></div>
+
+      <!-- Sites Sidebar Navigation -->
+      <aside id="sites-sidebar" class="sites-sidebar ${state.isSidebarOpen ? 'open' : ''}" aria-label="Sites Navigation">
+        <div class="sidebar-brand">
+          <img src="/logo.png?v=6" alt="Mahajan Facilities" class="sidebar-logo-img" width="40" height="40" />
+          <div class="sidebar-brand-text">
+            <strong>Mahajan Facilities</strong>
+            <span>Site Selector</span>
           </div>
-          
-          <div class="header-actions">
-            <!-- Past Reports History Button -->
-            <button id="btn-open-history" class="btn-header-gold">
-              <span>📜</span> Past Reports (<span id="history-badge-count">${state.reportHistory.length}</span>)
-            </button>
+          <button type="button" id="btn-close-sidebar" class="sidebar-close-btn" aria-label="Close Sites Menu">&times;</button>
+        </div>
 
-            <!-- PWA Mobile App Install Controls -->
-            ${
-              isStandaloneApp
-                ? `<span class="badge-standalone">📱 App Installed</span>`
-                : `<button id="btn-install-app" class="btn-install-app">
-                    <span>📲</span> Install on Phone
-                   </button>`
-            }
+        <div class="sidebar-section-label">SITES (${SITES_CONFIG.length})</div>
+        <nav class="sidebar-sites-list">
+          ${renderSidebarSites()}
+        </nav>
 
-            <button id="btn-cloud-guide" class="btn-header-outline">
-              <span>🌐</span> Access Anywhere
-            </button>
+        <div class="sidebar-footer-note">
+          Har site ka date-wise data aur PDF report history alag store hota hai.
+        </div>
+      </aside>
 
-            <!-- Date Picker Card -->
-            <div class="date-picker-card">
-              <label for="report-date-input">Report Date:</label>
-              <div class="date-input-wrapper">
-                <input 
-                  type="date" 
-                  id="report-date-input" 
-                  class="date-input" 
-                  value="${state.reportDate}"
-                  max="2099-12-31"
-                  required
-                />
+      <!-- Main Workspace -->
+      <div class="app-main-area">
+        <!-- Top Header Banner -->
+        <header class="app-header">
+          <div class="container">
+            <div class="header-inner">
+              <div class="brand-section">
+                <button type="button" id="btn-open-sidebar" class="btn-menu-toggle" aria-label="Open Sites Menu">
+                  <span class="menu-bars">☰</span>
+                  <span class="menu-label">Sites</span>
+                </button>
+                <img src="/logo.png?v=6" alt="Mahajan Facilities" class="brand-logo-img" width="54" height="54" fetchpriority="high" decoding="sync" />
+                <div class="brand-titles">
+                  <h1>Mahajan Facilities</h1>
+                  <p>Daily Housekeeping Cleaning Report</p>
+                  <div class="active-site-pill">📍 ${site.name}</div>
+                </div>
+              </div>
+
+              <div class="header-actions">
+                <!-- Past Reports History Button -->
+                <button id="btn-open-history" class="btn-header-gold">
+                  <span>📜</span> Past Reports (<span id="history-badge-count">${state.reportHistory.length}</span>)
+                </button>
+
+                <!-- PWA Mobile App Install Controls -->
+                ${
+                  isStandaloneApp
+                    ? `<span class="badge-standalone">📱 App Installed</span>`
+                    : `<button id="btn-install-app" class="btn-install-app">
+                        <span>📲</span> Install on Phone
+                       </button>`
+                }
+
+                <button id="btn-cloud-guide" class="btn-header-outline">
+                  <span>🌐</span> Access Anywhere
+                </button>
+
+                <!-- Date Picker Card -->
+                <div class="date-picker-card">
+                  <label for="report-date-input">Report Date:</label>
+                  <div class="date-input-wrapper">
+                    <input
+                      type="date"
+                      id="report-date-input"
+                      class="date-input"
+                      value="${state.reportDate}"
+                      max="2099-12-31"
+                      required
+                    />
+                  </div>
+                </div>
               </div>
             </div>
           </div>
-        </div>
+        </header>
+
+        <main class="container">
+          <!-- KPI Stats Bar -->
+          <section class="dashboard-kpis">
+            <div class="kpi-grid">
+              ${renderKpiCards(site, stats, displayDate)}
+            </div>
+          </section>
+
+          <!-- Progress Tracking Banner -->
+          <section class="progress-container">
+            <div class="progress-header">
+              <span>Inspection Progress: <strong id="progress-floor-count">${stats.floorsWithPhotos} of ${totalFloors} Floors Documented</strong></span>
+              <span id="progress-percent">${Math.round((stats.floorsWithPhotos / totalFloors) * 100)}%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" id="progress-fill-bar" style="width: ${(stats.floorsWithPhotos / totalFloors) * 100}%;"></div>
+            </div>
+          </section>
+
+          <!-- Autosave Notice & Date Reset Tools -->
+          <div class="autosave-bar">
+            <div class="autosave-status">
+              <div class="status-dot"></div>
+              <span id="autosave-text">${site.name} — Draft for ${displayDate} saved locally</span>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button id="btn-start-fresh" class="btn-ghost-sm" style="color: var(--navy-800); border-color: var(--gold-500); font-weight: 800;">➕ Start New Sheet</button>
+              <button id="btn-clear-all" class="btn-ghost-sm" style="color: var(--danger); font-weight: 700;">Clear This Day</button>
+            </div>
+          </div>
+
+          <!-- Quick Jump Navigation -->
+          <section class="quick-nav-container">
+            <div class="quick-nav-header">
+              <h2 class="section-heading">Floor Navigation (${totalFloors} Levels)</h2>
+              <div class="nav-actions">
+                <button id="btn-expand-all" class="btn-ghost-sm">Expand All</button>
+                <button id="btn-collapse-all" class="btn-ghost-sm">Collapse All</button>
+              </div>
+            </div>
+            <div class="floor-pills-scroll" id="floor-pills-container">
+              ${renderQuickNavPills()}
+            </div>
+          </section>
+
+          <!-- Floor Cards List -->
+          <section id="floor-cards-container">
+            ${renderFloorCards()}
+          </section>
+        </main>
       </div>
-    </header>
-
-    <main class="container">
-      <!-- KPI Stats Bar -->
-      <section class="dashboard-kpis">
-        <div class="kpi-grid">
-          <div class="kpi-card">
-            <span class="kpi-label">Report Date</span>
-            <span class="kpi-value" id="kpi-date-val">${displayDate}</span>
-            <span class="kpi-sub">Inspection Day</span>
-          </div>
-
-          <div class="kpi-card">
-            <span class="kpi-label">Total Floors</span>
-            <span class="kpi-value">12</span>
-            <span class="kpi-sub">Ground to 11th Floor</span>
-          </div>
-
-          <div class="kpi-card kpi-accent-blue">
-            <span class="kpi-label">General Photos</span>
-            <span class="kpi-value" id="kpi-general-val">${stats.totalGeneral}</span>
-            <span class="kpi-sub">Max 240 total</span>
-          </div>
-
-          <div class="kpi-card kpi-accent-teal">
-            <span class="kpi-label">Washroom Photos</span>
-            <span class="kpi-value" id="kpi-washroom-val">${stats.totalWashroom}</span>
-            <span class="kpi-sub">Max 240 total</span>
-          </div>
-
-          <div class="kpi-card">
-            <span class="kpi-label">Total Uploaded</span>
-            <span class="kpi-value" id="kpi-total-val">${stats.grandTotal}</span>
-            <span class="kpi-sub">Cap: 480 photos</span>
-          </div>
-        </div>
-      </section>
-
-      <!-- Progress Tracking Banner -->
-      <section class="progress-container">
-        <div class="progress-header">
-          <span>Inspection Progress: <strong id="progress-floor-count">${stats.floorsWithPhotos} of 12 Floors Documented</strong></span>
-          <span id="progress-percent">${Math.round((stats.floorsWithPhotos / 12) * 100)}%</span>
-        </div>
-        <div class="progress-track">
-          <div class="progress-fill" id="progress-fill-bar" style="width: ${(stats.floorsWithPhotos / 12) * 100}%;"></div>
-        </div>
-      </section>
-
-      <!-- Autosave Notice & Date Reset Tools -->
-      <div class="autosave-bar">
-        <div class="autosave-status">
-          <div class="status-dot"></div>
-          <span id="autosave-text">Draft for ${displayDate} saved locally</span>
-        </div>
-        <div style="display: flex; gap: 8px;">
-          <button id="btn-start-fresh" class="btn-ghost-sm" style="color: var(--navy-800); border-color: var(--gold-500); font-weight: 800;">➕ Start New Sheet</button>
-          <button id="btn-clear-all" class="btn-ghost-sm" style="color: var(--danger); font-weight: 700;">Clear This Day</button>
-        </div>
-      </div>
-
-      <!-- Quick Jump Navigation -->
-      <section class="quick-nav-container">
-        <div class="quick-nav-header">
-          <h2 class="section-heading">Floor Navigation (12 Levels)</h2>
-          <div class="nav-actions">
-            <button id="btn-expand-all" class="btn-ghost-sm">Expand All</button>
-            <button id="btn-collapse-all" class="btn-ghost-sm">Collapse All</button>
-          </div>
-        </div>
-        <div class="floor-pills-scroll" id="floor-pills-container">
-          ${renderQuickNavPills()}
-        </div>
-      </section>
-
-      <!-- Floor Cards List -->
-      <section id="floor-cards-container">
-        ${renderFloorCards()}
-      </section>
-    </main>
+    </div>
 
     <!-- Sticky Bottom Action Bar -->
     <div class="sticky-action-bar">
       <div class="action-bar-inner">
         <div class="action-bar-stats">
+          <span class="stat-chip" id="bar-site-chip">📍 ${site.name}</span>
           <span class="stat-chip" id="bar-total-chip">📸 ${stats.grandTotal} Photos</span>
-          <span class="stat-chip" id="bar-floors-chip">🏢 ${stats.floorsWithPhotos}/12 Floors</span>
+          <span class="stat-chip" id="bar-floors-chip">🏢 ${stats.floorsWithPhotos}/${totalFloors} Floors</span>
         </div>
         <div class="action-bar-buttons">
           <button id="btn-generate-pdf" class="btn-primary-generate" ${stats.grandTotal === 0 ? 'title="Upload at least 1 photo to generate PDF"' : ''}>
@@ -328,11 +479,10 @@ function renderApp() {
     <div id="modal-history" class="modal-overlay">
       <div class="modal-dialog history-modal-dialog">
         <div class="modal-header">
-          <h3 class="modal-title">📜 Past Cleaning Reports & Date History</h3>
+          <h3 class="modal-title">📜 ${site.name} — Past Reports History</h3>
           <button class="modal-close-btn" id="btn-close-history-modal">&times;</button>
         </div>
         <div class="modal-body">
-          <!-- Date Filter / Quick Selection Bar -->
           <div class="history-filter-bar" style="background: var(--slate-50); border: 1px solid var(--slate-200); border-radius: var(--radius-sm); padding: 10px 14px; margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
             <div style="display: flex; align-items: center; gap: 8px;">
               <label for="history-filter-date" style="font-size: 13px; font-weight: 700; color: var(--navy-800);">📅 Select Date to View:</label>
@@ -371,7 +521,7 @@ function renderApp() {
           <button class="modal-close-btn" id="btn-close-clear-modal">&times;</button>
         </div>
         <div class="modal-body">
-          <p>This will permanently remove photos for <strong>${displayDate}</strong> across all 12 floors and reset today's sheet.</p>
+          <p>This will permanently remove photos for <strong>${site.name}</strong> on <strong>${displayDate}</strong> across all ${totalFloors} floors and reset today's sheet.</p>
           <p style="margin-top: 10px; font-weight: 700; color: #b91c1c;">Are you sure you want to proceed?</p>
         </div>
         <div class="modal-footer">
@@ -390,7 +540,7 @@ function renderApp() {
         </div>
         <div class="modal-body">
           <p style="margin-bottom: 12px; font-weight: 600; color: var(--navy-800);">Phone par bina store ke App icon lagane ka tarika:</p>
-          
+
           <div style="background: #f8fafc; border: 1px solid var(--slate-200); border-radius: var(--radius-sm); padding: 14px; margin-bottom: 12px;">
             <h4 style="font-size: 14px; color: var(--navy-800); margin-bottom: 8px; font-weight: 800;">🤖 Android (Chrome):</h4>
             <ol style="margin-left: 18px; font-size: 13px; color: var(--slate-700); line-height: 1.7;">
@@ -464,7 +614,7 @@ function renderApp() {
           <div style="font-size: 48px; margin-bottom: 12px;">📄</div>
           <h4 id="pdf-success-filename" style="font-size: 16px; color: var(--navy-800); margin-bottom: 6px; word-break: break-all;"></h4>
           <p id="pdf-success-details" style="font-size: 13px; color: var(--slate-500); margin-bottom: 20px;"></p>
-          
+
           <div style="display: flex; gap: 10px; justify-content: center; flex-wrap: wrap;">
             <button id="btn-modal-download" class="btn-download-pdf" style="font-size: 14px; padding: 10px 20px;">
               <span>📥</span> Download PDF Now
@@ -482,12 +632,14 @@ function renderApp() {
   `;
 
   attachEventListeners();
+  attachGlobalDocumentListeners();
 }
 
 /**
  * Renders Past Reports History Cards (with optional date filtering)
  */
 function renderHistoryList(filterDate = '') {
+  const site = getActiveSite();
   let list = state.reportHistory || [];
 
   if (filterDate) {
@@ -507,7 +659,7 @@ function renderHistoryList(filterDate = '') {
     return `
       <div class="empty-history-box">
         <div style="font-size: 40px; margin-bottom: 10px;">📋</div>
-        <p style="font-weight: 700; color: var(--navy-800); margin-bottom: 4px;">No past reports saved yet</p>
+        <p style="font-weight: 700; color: var(--navy-800); margin-bottom: 4px;">No past reports saved yet for ${site.name}</p>
         <p style="font-size: 12px; color: var(--slate-500);">Whenever you generate a Daily PDF Report, it will automatically be stored here with its date and full download file!</p>
       </div>
     `;
@@ -553,17 +705,12 @@ function renderHistoryList(filterDate = '') {
     .join('');
 }
 
-/**
- * Renders Quick Nav Pills
- */
 function renderQuickNavPills() {
+  const site = getActiveSite();
   return state.floors
     .map((floor) => {
-      const genCount = floor.generalPhotos.length;
-      const washCount = floor.washroomPhotos.length;
-      const total = genCount + washCount;
+      const total = getFloorTotalCount(site, floor);
       const hasPhotos = total > 0;
-
       return `
         <div class="floor-pill ${hasPhotos ? 'has-photos' : ''}" data-target-floor="${floor.id}">
           <span>${floor.name}</span>
@@ -574,48 +721,62 @@ function renderQuickNavPills() {
     .join('');
 }
 
-/**
- * Renders all 13 Floor Cards
- */
+function renderFloorHeaderBadges(site, floor) {
+  if (site.mode === 'single') {
+    const total = (floor.photos || []).length;
+    return `
+      <span class="badge-pill ${total > 0 ? 'badge-gen' : 'badge-empty'}">
+        Photos: ${total}/${site.maxPhotosPerFloor}
+      </span>
+    `;
+  }
+  const genCount = (floor.generalPhotos || []).length;
+  const washCount = (floor.washroomPhotos || []).length;
+  const total = genCount + washCount;
+  return `
+    <span class="badge-pill ${genCount > 0 ? 'badge-gen' : 'badge-empty'}">
+      General: ${genCount}/${site.maxPhotosPerSection}
+    </span>
+    <span class="badge-pill ${washCount > 0 ? 'badge-wash' : 'badge-empty'}">
+      Washroom: ${washCount}/${site.maxPhotosPerSection}
+    </span>
+    <span class="badge-pill ${total > 0 ? 'badge-gen' : 'badge-empty'}">
+      Total: ${total}/${site.maxPhotosPerFloor}
+    </span>
+  `;
+}
+
 function renderFloorCards() {
+  const site = getActiveSite();
   return state.floors
     .map((floor, index) => {
       const isExpanded = state.expandedFloors.has(floor.id);
-      const genCount = floor.generalPhotos.length;
-      const washCount = floor.washroomPhotos.length;
-      const total = genCount + washCount;
+
+      const panelsHtml =
+        site.mode === 'single'
+          ? `<div class="sections-row single-section">
+               ${renderSectionPanel(floor, 'single', 'Cleaning Photos', 'panel-single', '📷', site.maxPhotosPerFloor)}
+             </div>`
+          : `<div class="sections-row">
+               ${renderSectionPanel(floor, 'general', 'Section A — General Cleaning Photos', 'panel-general', '🧹', site.maxPhotosPerSection)}
+               ${renderSectionPanel(floor, 'washroom', 'Section B — Washroom Cleaning Photos', 'panel-washroom', '🧻', site.maxPhotosPerSection)}
+             </div>`;
 
       return `
         <div class="floor-card ${isExpanded ? 'expanded' : ''}" id="floor-card-${floor.id}" data-floor-id="${floor.id}">
-          <!-- Floor Card Header -->
           <div class="floor-card-header" data-toggle-floor="${floor.id}">
             <div class="floor-header-left">
               <span class="floor-num-badge">LEVEL ${index + 1}</span>
               <h3 class="floor-title">${floor.name}</h3>
               <div class="floor-header-badges">
-                <span class="badge-pill ${genCount > 0 ? 'badge-gen' : 'badge-empty'}">
-                  General: ${genCount}/${MAX_PHOTOS_PER_SECTION}
-                </span>
-                <span class="badge-pill ${washCount > 0 ? 'badge-wash' : 'badge-empty'}">
-                  Washroom: ${washCount}/${MAX_PHOTOS_PER_SECTION}
-                </span>
-                <span class="badge-pill ${total > 0 ? 'badge-gen' : 'badge-empty'}">
-                  Total: ${total}/40
-                </span>
+                ${renderFloorHeaderBadges(site, floor)}
               </div>
             </div>
             <div class="floor-chevron">▼</div>
           </div>
 
-          <!-- Floor Card Body -->
           <div class="floor-card-body">
-            <div class="sections-row">
-              <!-- Section A: General Cleaning -->
-              ${renderSectionPanel(floor, 'general', 'Section A — General Cleaning Photos', 'panel-general', '🧹', 'blue')}
-              
-              <!-- Section B: Washroom Cleaning -->
-              ${renderSectionPanel(floor, 'washroom', 'Section B — Washroom Cleaning Photos', 'panel-washroom', '🧻', 'teal')}
-            </div>
+            ${panelsHtml}
           </div>
         </div>
       `;
@@ -623,14 +784,12 @@ function renderFloorCards() {
     .join('');
 }
 
-/**
- * Renders a single Section Panel (General or Washroom)
- */
-function renderSectionPanel(floor, sectionKey, title, panelClass, icon, colorTheme) {
-  const photos = sectionKey === 'general' ? floor.generalPhotos : floor.washroomPhotos;
+function renderSectionPanel(floor, sectionKey, title, panelClass, icon, maxPhotos) {
+  const photos = getFloorSectionPhotos(floor, sectionKey);
   const count = photos.length;
-  const isFull = count >= MAX_PHOTOS_PER_SECTION;
+  const isFull = count >= maxPhotos;
   const badgeClass = isFull ? 'limit-reached' : count > 0 ? 'has-photos' : '';
+  const limitLabel = sectionKey === 'single' ? 'floor' : 'section';
 
   return `
     <div class="section-panel ${panelClass}">
@@ -640,15 +799,14 @@ function renderSectionPanel(floor, sectionKey, title, panelClass, icon, colorThe
           <span>${title}</span>
         </div>
         <span class="photo-counter-badge ${badgeClass}" id="badge-${floor.id}-${sectionKey}">
-          ${count} / ${MAX_PHOTOS_PER_SECTION} Photos
+          ${count} / ${maxPhotos} Photos
         </span>
       </div>
 
-      <!-- Upload Controls / Dropzone -->
       <div class="upload-dropzone" data-floor="${floor.id}" data-section="${sectionKey}" id="dropzone-${floor.id}-${sectionKey}">
         <div class="dropzone-icon">📷</div>
-        <p class="dropzone-prompt">${isFull ? 'Section limit reached (20/20)' : 'Upload or Drag Cleaning Photos Here'}</p>
-        <p class="dropzone-hint">Accepts JPG, JPEG, PNG, WEBP (Max 20 photos)</p>
+        <p class="dropzone-prompt">${isFull ? `${limitLabel === 'floor' ? 'Floor' : 'Section'} limit reached (${maxPhotos}/${maxPhotos})` : 'Upload or Drag Cleaning Photos Here'}</p>
+        <p class="dropzone-hint">Accepts JPG, JPEG, PNG, WEBP (Max ${maxPhotos} photos)</p>
 
         <div class="upload-buttons">
           <button type="button" class="btn-upload" data-action="upload-files" data-floor="${floor.id}" data-section="${sectionKey}" ${isFull ? 'disabled' : ''}>
@@ -659,28 +817,26 @@ function renderSectionPanel(floor, sectionKey, title, panelClass, icon, colorThe
           </button>
         </div>
 
-        <!-- Hidden File Inputs -->
-        <input 
-          type="file" 
-          id="file-input-${floor.id}-${sectionKey}" 
-          class="hidden-file-input" 
-          accept="image/jpeg,image/jpg,image/png,image/webp" 
-          multiple 
-          data-floor="${floor.id}" 
+        <input
+          type="file"
+          id="file-input-${floor.id}-${sectionKey}"
+          class="hidden-file-input"
+          accept="image/jpeg,image/jpg,image/png,image/webp"
+          multiple
+          data-floor="${floor.id}"
           data-section="${sectionKey}"
         />
-        <input 
-          type="file" 
-          id="camera-input-${floor.id}-${sectionKey}" 
-          class="hidden-file-input" 
-          accept="image/jpeg,image/jpg,image/png,image/webp" 
-          capture="environment" 
-          data-floor="${floor.id}" 
+        <input
+          type="file"
+          id="camera-input-${floor.id}-${sectionKey}"
+          class="hidden-file-input"
+          accept="image/jpeg,image/jpg,image/png,image/webp"
+          capture="environment"
+          data-floor="${floor.id}"
           data-section="${sectionKey}"
         />
       </div>
 
-      <!-- Thumbnails Grid -->
       <div class="thumbnails-grid" id="grid-${floor.id}-${sectionKey}">
         ${renderThumbnailCards(floor.id, sectionKey, photos)}
       </div>
@@ -688,12 +844,10 @@ function renderSectionPanel(floor, sectionKey, title, panelClass, icon, colorThe
   `;
 }
 
-/**
- * Renders thumbnail cards for a photo array
- */
 function renderThumbnailCards(floorId, sectionKey, photos) {
   if (!photos || photos.length === 0) {
-    return `<div class="empty-thumbs-notice" style="grid-column: 1 / -1;">No photos uploaded yet for this section.</div>`;
+    const label = sectionKey === 'single' ? 'this floor' : 'this section';
+    return `<div class="empty-thumbs-notice" style="grid-column: 1 / -1;">No photos uploaded yet for ${label}.</div>`;
   }
 
   return photos
@@ -715,39 +869,147 @@ function renderThumbnailCards(floorId, sectionKey, photos) {
 }
 
 /**
- * Attach DOM Event Handlers
+ * Registers delegated document click listeners ONCE to avoid duplicate handlers across re-renders
+ */
+function attachGlobalDocumentListeners() {
+  if (globalListenersAttached) return;
+  globalListenersAttached = true;
+
+  document.addEventListener('click', async (e) => {
+    // 1. Sidebar Site Switch
+    const siteBtn = e.target.closest('[data-action="select-site"]');
+    if (siteBtn) {
+      await switchSite(siteBtn.dataset.siteId);
+      return;
+    }
+
+    // 2. Remove Photo
+    const removeBtn = e.target.closest('[data-action="remove-photo"]');
+    if (removeBtn) {
+      e.stopPropagation();
+      removeSinglePhoto(removeBtn.dataset.floor, removeBtn.dataset.section, removeBtn.dataset.photoId);
+      return;
+    }
+
+    // 3. Lightbox Preview
+    const lightboxTrigger = e.target.closest('[data-action="lightbox"]');
+    if (lightboxTrigger) {
+      openLightbox(lightboxTrigger.dataset.url, `${lightboxTrigger.dataset.seq} - ${lightboxTrigger.dataset.title}`);
+      return;
+    }
+
+    // 4. History: Load Date Data
+    const loadBtn = e.target.closest('[data-action="history-load"]');
+    if (loadBtn) {
+      const id = loadBtn.dataset.historyId;
+      const item = state.reportHistory.find((r) => r.id === id);
+      if (item) {
+        const site = getActiveSite();
+        await saveDraft(state.siteId, state.reportDate, state.floors);
+
+        state.reportDate = item.reportDate;
+        const reconciled = reconcileFloorsForSite(site, item.floors);
+        if (reconciled) {
+          state.floors = reconciled;
+        } else {
+          const draft = await loadDraft(state.siteId, item.reportDate);
+          state.floors = (draft && reconcileFloorsForSite(site, draft.floors)) || createEmptyFloors(site);
+        }
+
+        state.lastGeneratedPdf = item.pdfBlob
+          ? {
+              blob: item.pdfBlob,
+              url: URL.createObjectURL(item.pdfBlob),
+              fileName: item.fileName,
+              totalPages: item.totalPages
+            }
+          : null;
+
+        const modalHistory = document.getElementById('modal-history');
+        if (modalHistory) modalHistory.classList.remove('active');
+        refreshEntireUI();
+        showToast(`Loaded full inspection data for ${site.name} (${item.formattedDate})!`, 'success');
+      }
+      return;
+    }
+
+    // 5. History: Download PDF
+    const dlBtn = e.target.closest('[data-action="history-download"]');
+    if (dlBtn) {
+      const id = dlBtn.dataset.historyId;
+      const item = state.reportHistory.find((r) => r.id === id);
+      if (item && item.pdfBlob) {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(item.pdfBlob);
+        link.download = item.fileName || `Mahajan_Facilities_${getActiveSite().slug}_${item.formattedDate}.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        showToast(`Downloading saved report for ${item.formattedDate}...`, 'success');
+      }
+      return;
+    }
+
+    // 6. History: View PDF in Tab
+    const viewBtn = e.target.closest('[data-action="history-view"]');
+    if (viewBtn) {
+      const id = viewBtn.dataset.historyId;
+      const item = state.reportHistory.find((r) => r.id === id);
+      if (item && item.pdfBlob) {
+        const url = URL.createObjectURL(item.pdfBlob);
+        window.open(url, '_blank');
+      }
+      return;
+    }
+
+    // 7. History: Delete Record
+    const delBtn = e.target.closest('[data-action="history-delete"]');
+    if (delBtn) {
+      const id = delBtn.dataset.historyId;
+      await deleteReportFromHistory(id);
+      state.reportHistory = await getReportHistory(state.siteId);
+      const listContainer = document.getElementById('history-list-container');
+      if (listContainer) listContainer.innerHTML = renderHistoryList(state.historyFilterDate);
+      updateHistoryBadge();
+      showToast('Report removed from history.', 'info');
+    }
+  });
+}
+
+/**
+ * Attach DOM Event Handlers (re-bound after renderApp)
  */
 function attachEventListeners() {
-  // Date Picker change -> Date-Isolated Session Switcher!
+  // Mobile Sidebar Toggle
+  const btnOpenSidebar = document.getElementById('btn-open-sidebar');
+  const btnCloseSidebar = document.getElementById('btn-close-sidebar');
+  const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+
+  if (btnOpenSidebar) btnOpenSidebar.addEventListener('click', () => setSidebarOpen(true));
+  if (btnCloseSidebar) btnCloseSidebar.addEventListener('click', () => setSidebarOpen(false));
+  if (sidebarBackdrop) sidebarBackdrop.addEventListener('click', () => setSidebarOpen(false));
+
+  // Date Picker change -> Site + Date Isolated Session Switcher
   const dateInput = document.getElementById('report-date-input');
   if (dateInput) {
     dateInput.addEventListener('change', async (e) => {
+      const site = getActiveSite();
       const oldDate = state.reportDate;
       const newDate = e.target.value || getTodayYMD();
       if (oldDate === newDate) return;
 
-      // 1. Save work of oldDate
-      await saveDraft(oldDate, state.floors);
-
-      // 2. Switch active date
+      await saveDraft(state.siteId, oldDate, state.floors);
       state.reportDate = newDate;
 
-      // 3. Load draft for newDate
-      const existingDraft = await loadDraft(newDate);
-      const reconciled = existingDraft ? reconcileFloors(existingDraft.floors) : null;
+      const existingDraft = await loadDraft(state.siteId, newDate);
+      const reconciled = existingDraft ? reconcileFloorsForSite(site, existingDraft.floors) : null;
       if (reconciled) {
         state.floors = reconciled;
         const stats = getStats();
-        showToast(`Loaded saved sheet for ${formatDisplayDate(newDate)} (${stats.grandTotal} photos).`, 'info');
+        showToast(`Loaded ${site.name} sheet for ${formatDisplayDate(newDate)} (${stats.grandTotal} photos).`, 'info');
       } else {
-        // Brand new date sheet with empty floors!
-        state.floors = FLOORS_CONFIG.map((f) => ({
-          id: f.id,
-          name: f.name,
-          generalPhotos: [],
-          washroomPhotos: []
-        }));
-        showToast(`Fresh report sheet opened for ${formatDisplayDate(newDate)}.`, 'info');
+        state.floors = createEmptyFloors(site);
+        showToast(`Fresh ${site.name} sheet opened for ${formatDisplayDate(newDate)}.`, 'info');
       }
 
       state.lastGeneratedPdf = null;
@@ -755,20 +1017,16 @@ function attachEventListeners() {
     });
   }
 
-  // Start Fresh Sheet for the current date
+  // Start Fresh Sheet for the current site & date
   const btnStartFresh = document.getElementById('btn-start-fresh');
   if (btnStartFresh) {
     btnStartFresh.addEventListener('click', async () => {
-      state.floors = FLOORS_CONFIG.map((f) => ({
-        id: f.id,
-        name: f.name,
-        generalPhotos: [],
-        washroomPhotos: []
-      }));
+      const site = getActiveSite();
+      state.floors = createEmptyFloors(site);
       state.lastGeneratedPdf = null;
-      await clearDraft(state.reportDate);
+      await clearDraft(state.siteId, state.reportDate);
       refreshEntireUI();
-      showToast(`Started fresh sheet for ${formatDisplayDate(state.reportDate)}.`, 'info');
+      showToast(`Started fresh sheet for ${site.name} (${formatDisplayDate(state.reportDate)}).`, 'info');
     });
   }
 
@@ -780,7 +1038,7 @@ function attachEventListeners() {
 
   if (btnOpenHistory && modalHistory) {
     btnOpenHistory.addEventListener('click', async () => {
-      state.reportHistory = await getReportHistory();
+      state.reportHistory = await getReportHistory(state.siteId);
       state.historyFilterDate = '';
       const listContainer = document.getElementById('history-list-container');
       if (listContainer) listContainer.innerHTML = renderHistoryList('');
@@ -821,87 +1079,6 @@ function attachEventListeners() {
     });
   }
 
-  // History List Actions (Load Data, Download, View, Delete)
-  document.addEventListener('click', async (e) => {
-    // 1. Load Data into App
-    const loadBtn = e.target.closest('[data-action="history-load"]');
-    if (loadBtn) {
-      const id = loadBtn.dataset.historyId;
-      const item = state.reportHistory.find((r) => r.id === id);
-      if (item) {
-        // Save current sheet first
-        await saveDraft(state.reportDate, state.floors);
-
-        state.reportDate = item.reportDate;
-        const reconciled = reconcileFloors(item.floors);
-        if (reconciled) {
-          state.floors = reconciled;
-        } else {
-          const draft = await loadDraft(item.reportDate);
-          state.floors = (draft && reconcileFloors(draft.floors)) || FLOORS_CONFIG.map((f) => ({
-            id: f.id,
-            name: f.name,
-            generalPhotos: [],
-            washroomPhotos: []
-          }));
-        }
-
-        state.lastGeneratedPdf = {
-          blob: item.pdfBlob,
-          fileName: item.fileName,
-          totalPages: item.totalPages
-        };
-
-        if (modalHistory) modalHistory.classList.remove('active');
-        refreshEntireUI();
-        showToast(`Loaded full inspection data for ${item.formattedDate}! You can now inspect photos & edit.`, 'success');
-      }
-      return;
-    }
-
-    // 2. Download Saved PDF
-    const dlBtn = e.target.closest('[data-action="history-download"]');
-    if (dlBtn) {
-      const id = dlBtn.dataset.historyId;
-      const item = state.reportHistory.find((r) => r.id === id);
-      if (item && item.pdfBlob) {
-        const link = document.createElement('a');
-        link.href = URL.createObjectURL(item.pdfBlob);
-        link.download = item.fileName || `Mahajan_Cleaning_Report_${item.formattedDate}.pdf`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        showToast(`Downloading saved report for ${item.formattedDate}...`, 'success');
-      }
-      return;
-    }
-
-    // 3. View PDF in Tab
-    const viewBtn = e.target.closest('[data-action="history-view"]');
-    if (viewBtn) {
-      const id = viewBtn.dataset.historyId;
-      const item = state.reportHistory.find((r) => r.id === id);
-      if (item && item.pdfBlob) {
-        const url = URL.createObjectURL(item.pdfBlob);
-        window.open(url, '_blank');
-      }
-      return;
-    }
-
-    // 4. Delete Record
-    const delBtn = e.target.closest('[data-action="history-delete"]');
-    if (delBtn) {
-      const id = delBtn.dataset.historyId;
-      await deleteReportFromHistory(id);
-      state.reportHistory = await getReportHistory();
-      const listContainer = document.getElementById('history-list-container');
-      if (listContainer) listContainer.innerHTML = renderHistoryList(state.historyFilterDate);
-      updateHistoryBadge();
-      showToast('Report removed from history.', 'info');
-      return;
-    }
-  });
-
   // PWA Install Button Click
   const btnInstallApp = document.getElementById('btn-install-app');
   const modalInstall = document.getElementById('modal-install-guide');
@@ -919,8 +1096,8 @@ function attachEventListeners() {
           btnInstallApp.style.display = 'none';
         }
         deferredInstallPrompt = null;
-      } else {
-        if (modalInstall) modalInstall.classList.add('active');
+      } else if (modalInstall) {
+        modalInstall.classList.add('active');
       }
     });
   }
@@ -942,7 +1119,7 @@ function attachEventListeners() {
     });
   }
 
-  // Cloud / Online Access Guide Button Click
+  // Cloud Guide Modal
   const btnCloudGuide = document.getElementById('btn-cloud-guide');
   const modalCloud = document.getElementById('modal-cloud-guide');
   const btnCloseCloudModal = document.getElementById('btn-close-cloud-modal');
@@ -965,9 +1142,7 @@ function attachEventListeners() {
       state.expandedFloors.add(floorId);
       updateFloorAccordionVisual(floorId, true);
       const targetCard = document.getElementById(`floor-card-${floorId}`);
-      if (targetCard) {
-        targetCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
+      if (targetCard) targetCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
   });
 
@@ -1007,9 +1182,7 @@ function attachEventListeners() {
   document.querySelectorAll('[data-action="upload-files"]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const floorId = btn.dataset.floor;
-      const sectionKey = btn.dataset.section;
-      const fileInput = document.getElementById(`file-input-${floorId}-${sectionKey}`);
+      const fileInput = document.getElementById(`file-input-${btn.dataset.floor}-${btn.dataset.section}`);
       if (fileInput) fileInput.click();
     });
   });
@@ -1017,9 +1190,7 @@ function attachEventListeners() {
   document.querySelectorAll('[data-action="upload-camera"]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const floorId = btn.dataset.floor;
-      const sectionKey = btn.dataset.section;
-      const camInput = document.getElementById(`camera-input-${floorId}-${sectionKey}`);
+      const camInput = document.getElementById(`camera-input-${btn.dataset.floor}-${btn.dataset.section}`);
       if (camInput) camInput.click();
     });
   });
@@ -1028,10 +1199,8 @@ function attachEventListeners() {
   document.querySelectorAll('.hidden-file-input').forEach((input) => {
     input.addEventListener('change', async (e) => {
       const files = Array.from(e.target.files || []);
-      const floorId = input.dataset.floor;
-      const sectionKey = input.dataset.section;
       if (files.length > 0) {
-        await handleFilesUpload(floorId, sectionKey, files);
+        await handleFilesUpload(input.dataset.floor, input.dataset.section, files);
       }
       input.value = '';
     });
@@ -1057,34 +1226,10 @@ function attachEventListeners() {
 
     dropzone.addEventListener('drop', async (e) => {
       const files = Array.from(e.dataTransfer.files || []);
-      const floorId = dropzone.dataset.floor;
-      const sectionKey = dropzone.dataset.section;
       if (files.length > 0) {
-        await handleFilesUpload(floorId, sectionKey, files);
+        await handleFilesUpload(dropzone.dataset.floor, dropzone.dataset.section, files);
       }
     });
-  });
-
-  // Photo Removal & Lightbox
-  document.addEventListener('click', (e) => {
-    const removeBtn = e.target.closest('[data-action="remove-photo"]');
-    if (removeBtn) {
-      e.stopPropagation();
-      const floorId = removeBtn.dataset.floor;
-      const sectionKey = removeBtn.dataset.section;
-      const photoId = removeBtn.dataset.photoId;
-      removeSinglePhoto(floorId, sectionKey, photoId);
-      return;
-    }
-
-    const lightboxTrigger = e.target.closest('[data-action="lightbox"]');
-    if (lightboxTrigger) {
-      const url = lightboxTrigger.dataset.url;
-      const title = lightboxTrigger.dataset.title;
-      const seq = lightboxTrigger.dataset.seq;
-      openLightbox(url, `${seq} - ${title}`);
-      return;
-    }
   });
 
   // Lightbox Close
@@ -1115,32 +1260,23 @@ function attachEventListeners() {
 
     if (btnConfirmClear) {
       btnConfirmClear.addEventListener('click', async () => {
-        state.floors = FLOORS_CONFIG.map((f) => ({
-          id: f.id,
-          name: f.name,
-          generalPhotos: [],
-          washroomPhotos: []
-        }));
+        const site = getActiveSite();
+        state.floors = createEmptyFloors(site);
         state.lastGeneratedPdf = null;
-        await clearDraft(state.reportDate);
+        await clearDraft(state.siteId, state.reportDate);
         modalClear.classList.remove('active');
         refreshEntireUI();
-        showToast(`Cleared photos for ${formatDisplayDate(state.reportDate)}.`, 'info');
+        showToast(`Cleared photos for ${site.name} (${formatDisplayDate(state.reportDate)}).`, 'info');
       });
     }
   }
 
-  // Generate PDF Action
+  // Generate & Download PDF
   const btnGenerate = document.getElementById('btn-generate-pdf');
-  if (btnGenerate) {
-    btnGenerate.addEventListener('click', handleGeneratePdfClick);
-  }
+  if (btnGenerate) btnGenerate.addEventListener('click', handleGeneratePdfClick);
 
-  // Download PDF Action
   const btnDownload = document.getElementById('btn-download-pdf');
-  if (btnDownload) {
-    btnDownload.addEventListener('click', handleDownloadPdfClick);
-  }
+  if (btnDownload) btnDownload.addEventListener('click', handleDownloadPdfClick);
 
   // PDF Success Modal actions
   const btnCloseSuccess = document.getElementById('btn-close-pdf-success');
@@ -1173,49 +1309,39 @@ function attachEventListeners() {
 
   if (btnModalNewDay) {
     btnModalNewDay.addEventListener('click', async () => {
+      const site = getActiveSite();
       modalSuccess.classList.remove('active');
       const d = new Date(state.reportDate);
       d.setDate(d.getDate() + 1);
       const nextYMD = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      
+
       state.reportDate = nextYMD;
-      state.floors = FLOORS_CONFIG.map((f) => ({
-        id: f.id,
-        name: f.name,
-        generalPhotos: [],
-        washroomPhotos: []
-      }));
+      const existingDraft = await loadDraft(state.siteId, nextYMD);
+      const reconciled = existingDraft ? reconcileFloorsForSite(site, existingDraft.floors) : null;
+      state.floors = reconciled || createEmptyFloors(site);
       state.lastGeneratedPdf = null;
       refreshEntireUI();
-      showToast(`Started new day sheet for ${formatDisplayDate(nextYMD)}!`, 'success');
+      showToast(`Started new day sheet for ${site.name} (${formatDisplayDate(nextYMD)})!`, 'success');
     });
   }
 }
 
-/**
- * Updates UI classes for Accordion visual state
- */
 function updateFloorAccordionVisual(floorId, isExpanded) {
   const card = document.getElementById(`floor-card-${floorId}`);
-  if (card) {
-    if (isExpanded) card.classList.add('expanded');
-    else card.classList.remove('expanded');
-  }
+  if (card) card.classList.toggle('expanded', isExpanded);
 }
 
-/**
- * Handles multiple file uploads with strict 20-photo validation
- */
 async function handleFilesUpload(floorId, sectionKey, files) {
+  const site = getActiveSite();
   const floor = state.floors.find((f) => f.id === floorId);
   if (!floor) return;
 
-  const targetPhotos = sectionKey === 'general' ? floor.generalPhotos : floor.washroomPhotos;
-  const currentCount = targetPhotos.length;
-  const remainingSlots = MAX_PHOTOS_PER_SECTION - currentCount;
+  const maxPhotos = sectionKey === 'single' ? site.maxPhotosPerFloor : site.maxPhotosPerSection;
+  const targetPhotos = getFloorSectionPhotos(floor, sectionKey);
+  const remainingSlots = maxPhotos - targetPhotos.length;
 
   if (remainingSlots <= 0) {
-    showToast(`Maximum limit of ${MAX_PHOTOS_PER_SECTION} photos reached for this section.`, 'warning');
+    showToast(`Maximum limit of ${maxPhotos} photos reached for this ${sectionKey === 'single' ? 'floor' : 'section'}.`, 'warning');
     return;
   }
 
@@ -1241,7 +1367,7 @@ async function handleFilesUpload(floorId, sectionKey, files) {
   const skippedCount = validFiles.length - filesToProcess.length;
 
   if (skippedCount > 0) {
-    showToast(`Adding ${filesToProcess.length} photo(s). ${skippedCount} skipped (20 photos maximum per section).`, 'warning');
+    showToast(`Adding ${filesToProcess.length} photo(s). ${skippedCount} skipped (${maxPhotos} photos maximum).`, 'warning');
   } else {
     showToast(`Processing ${filesToProcess.length} image(s)...`, 'info');
   }
@@ -1265,17 +1391,16 @@ async function handleFilesUpload(floorId, sectionKey, files) {
   }
 }
 
-/**
- * Removes an individual photo
- */
 async function removeSinglePhoto(floorId, sectionKey, photoId) {
   const floor = state.floors.find((f) => f.id === floorId);
   if (!floor) return;
 
-  if (sectionKey === 'general') {
-    floor.generalPhotos = floor.generalPhotos.filter((p) => p.id !== photoId);
+  if (sectionKey === 'single') {
+    floor.photos = (floor.photos || []).filter((p) => p.id !== photoId);
+  } else if (sectionKey === 'general') {
+    floor.generalPhotos = (floor.generalPhotos || []).filter((p) => p.id !== photoId);
   } else {
-    floor.washroomPhotos = floor.washroomPhotos.filter((p) => p.id !== photoId);
+    floor.washroomPhotos = (floor.washroomPhotos || []).filter((p) => p.id !== photoId);
   }
 
   await autoSaveState();
@@ -1284,79 +1409,62 @@ async function removeSinglePhoto(floorId, sectionKey, photoId) {
   showToast('Photo removed.', 'info');
 }
 
-/**
- * Refreshes only the affected section inside a floor card
- */
 function refreshSectionUI(floorId, sectionKey) {
+  const site = getActiveSite();
   const floor = state.floors.find((f) => f.id === floorId);
   if (!floor) return;
 
-  const photos = sectionKey === 'general' ? floor.generalPhotos : floor.washroomPhotos;
+  const maxPhotos = sectionKey === 'single' ? site.maxPhotosPerFloor : site.maxPhotosPerSection;
+  const photos = getFloorSectionPhotos(floor, sectionKey);
   const count = photos.length;
-  const isFull = count >= MAX_PHOTOS_PER_SECTION;
+  const isFull = count >= maxPhotos;
 
-  // 1. Update Grid
   const grid = document.getElementById(`grid-${floorId}-${sectionKey}`);
   if (grid) {
     grid.innerHTML = renderThumbnailCards(floorId, sectionKey, photos);
   }
 
-  // 2. Update Badge
   const badge = document.getElementById(`badge-${floorId}-${sectionKey}`);
   if (badge) {
     badge.className = `photo-counter-badge ${isFull ? 'limit-reached' : count > 0 ? 'has-photos' : ''}`;
-    badge.textContent = `${count} / ${MAX_PHOTOS_PER_SECTION} Photos`;
+    badge.textContent = `${count} / ${maxPhotos} Photos`;
   }
 
-  // 3. Update Dropzone buttons enabled/disabled state
   const dropzone = document.getElementById(`dropzone-${floorId}-${sectionKey}`);
   if (dropzone) {
     const promptEl = dropzone.querySelector('.dropzone-prompt');
     if (promptEl) {
-      promptEl.textContent = isFull ? 'Section limit reached (20/20)' : 'Upload or Drag Cleaning Photos Here';
+      const label = sectionKey === 'single' ? 'Floor' : 'Section';
+      promptEl.textContent = isFull
+        ? `${label} limit reached (${maxPhotos}/${maxPhotos})`
+        : 'Upload or Drag Cleaning Photos Here';
     }
     dropzone.querySelectorAll('button').forEach((b) => {
       b.disabled = isFull;
     });
   }
 
-  // 4. Update Floor Card Header Badges
   const card = document.getElementById(`floor-card-${floorId}`);
   if (card) {
-    const genCount = floor.generalPhotos.length;
-    const washCount = floor.washroomPhotos.length;
-    const total = genCount + washCount;
     const badgesContainer = card.querySelector('.floor-header-badges');
     if (badgesContainer) {
-      badgesContainer.innerHTML = `
-        <span class="badge-pill ${genCount > 0 ? 'badge-gen' : 'badge-empty'}">
-          General: ${genCount}/${MAX_PHOTOS_PER_SECTION}
-        </span>
-        <span class="badge-pill ${washCount > 0 ? 'badge-wash' : 'badge-empty'}">
-          Washroom: ${washCount}/${MAX_PHOTOS_PER_SECTION}
-        </span>
-        <span class="badge-pill ${total > 0 ? 'badge-gen' : 'badge-empty'}">
-          Total: ${total}/40
-        </span>
-      `;
+      badgesContainer.innerHTML = renderFloorHeaderBadges(site, floor);
     }
   }
 
-  // 5. Update Quick Nav Pill for this floor
   const pill = document.querySelector(`[data-target-floor="${floorId}"]`);
   if (pill) {
-    const total = floor.generalPhotos.length + floor.washroomPhotos.length;
+    const total = getFloorTotalCount(site, floor);
     pill.className = `floor-pill ${total > 0 ? 'has-photos' : ''}`;
     const pillCount = pill.querySelector('.pill-count');
     if (pillCount) pillCount.textContent = total;
   }
 }
 
-/**
- * Updates top KPIs, progress bar, and sticky bottom bar
- */
 function updateGlobalStatsUI() {
+  const site = getActiveSite();
   const stats = getStats();
+  const totalFloors = site.floors.length;
 
   const kpiGen = document.getElementById('kpi-general-val');
   if (kpiGen) kpiGen.textContent = stats.totalGeneral;
@@ -1364,13 +1472,16 @@ function updateGlobalStatsUI() {
   const kpiWash = document.getElementById('kpi-washroom-val');
   if (kpiWash) kpiWash.textContent = stats.totalWashroom;
 
+  const kpiFloorsDone = document.getElementById('kpi-floors-done-val');
+  if (kpiFloorsDone) kpiFloorsDone.textContent = `${stats.floorsWithPhotos}/${totalFloors}`;
+
   const kpiTot = document.getElementById('kpi-total-val');
   if (kpiTot) kpiTot.textContent = stats.grandTotal;
 
   const progressCount = document.getElementById('progress-floor-count');
-  if (progressCount) progressCount.textContent = `${stats.floorsWithPhotos} of 12 Floors Documented`;
+  if (progressCount) progressCount.textContent = `${stats.floorsWithPhotos} of ${totalFloors} Floors Documented`;
 
-  const percent = Math.round((stats.floorsWithPhotos / 12) * 100);
+  const percent = Math.round((stats.floorsWithPhotos / totalFloors) * 100);
   const progressPercent = document.getElementById('progress-percent');
   if (progressPercent) progressPercent.textContent = `${percent}%`;
 
@@ -1381,28 +1492,18 @@ function updateGlobalStatsUI() {
   if (chipTot) chipTot.textContent = `📸 ${stats.grandTotal} Photos`;
 
   const chipFloors = document.getElementById('bar-floors-chip');
-  if (chipFloors) chipFloors.textContent = `🏢 ${stats.floorsWithPhotos}/12 Floors`;
+  if (chipFloors) chipFloors.textContent = `🏢 ${stats.floorsWithPhotos}/${totalFloors} Floors`;
 
   const btnGen = document.getElementById('btn-generate-pdf');
   if (btnGen) {
-    if (stats.grandTotal === 0) {
-      btnGen.title = 'Upload at least 1 photo to generate PDF';
-    } else {
-      btnGen.title = '';
-    }
+    btnGen.title = stats.grandTotal === 0 ? 'Upload at least 1 photo to generate PDF' : '';
   }
 }
 
-/**
- * Re-renders the entire UI
- */
 function refreshEntireUI() {
   renderApp();
 }
 
-/**
- * Opens photo in Lightbox Modal
- */
 function openLightbox(url, title) {
   const modal = document.getElementById('modal-lightbox');
   const img = document.getElementById('lightbox-img');
@@ -1414,15 +1515,13 @@ function openLightbox(url, title) {
   }
 }
 
-/**
- * PDF Generation Trigger with Auto-Save to History
- */
 async function handleGeneratePdfClick() {
   if (!state.reportDate) {
     showToast('Please select a Report Date before generating the PDF.', 'error');
     return;
   }
 
+  const site = getActiveSite();
   const stats = getStats();
   if (stats.grandTotal === 0) {
     showToast('Please upload at least one photo before generating the cleaning report PDF.', 'warning');
@@ -1438,22 +1537,24 @@ async function handleGeneratePdfClick() {
 
   try {
     const result = await generateDailyReportPDF({
+      site,
       reportDate: state.reportDate,
       floors: state.floors,
       onProgress: (p) => {
         if (statusEl) statusEl.textContent = p.message || 'Generating PDF...';
         if (subEl && p.step === 'floor') {
-          subEl.textContent = `Floor ${p.current} of ${p.total}`;
+          subEl.textContent = `${site.name} — Floor ${p.current} of ${p.total}`;
         }
       }
     });
 
     state.lastGeneratedPdf = result;
 
-    // Automatically Save to Past Reports History with full photos snapshot!
     try {
       const historyRecord = {
-        id: 'rep_' + state.reportDate + '_' + Date.now(),
+        id: `rep_${site.id}_${state.reportDate}_${Date.now()}`,
+        siteId: site.id,
+        siteName: site.name,
         reportDate: state.reportDate,
         formattedDate: formatDisplayDate(state.reportDate),
         createdAt: Date.now(),
@@ -1464,10 +1565,10 @@ async function handleGeneratePdfClick() {
         totalPages: result.totalPages,
         fileName: result.fileName,
         pdfBlob: result.blob,
-        floors: JSON.parse(JSON.stringify(state.floors)) // Complete snapshot of photos!
+        floors: JSON.parse(JSON.stringify(state.floors))
       };
       await saveReportToHistory(historyRecord);
-      state.reportHistory = await getReportHistory();
+      state.reportHistory = await getReportHistory(site.id);
       updateHistoryBadge();
     } catch (saveErr) {
       console.warn('Could not auto-archive report to history:', saveErr);
@@ -1475,7 +1576,6 @@ async function handleGeneratePdfClick() {
 
     if (modalGen) modalGen.classList.remove('active');
 
-    // Show PDF Success Modal
     const modalSuccess = document.getElementById('modal-pdf-success');
     const filenameEl = document.getElementById('pdf-success-filename');
     const detailsEl = document.getElementById('pdf-success-details');
@@ -1484,16 +1584,13 @@ async function handleGeneratePdfClick() {
     if (filenameEl) filenameEl.textContent = result.fileName;
     if (detailsEl) {
       const sizeStr = formatBytes(result.blob.size);
-      detailsEl.textContent = `Total Pages: ${result.totalPages} | File Size: ${sizeStr} | Inspection Date: ${formatDisplayDate(state.reportDate)}`;
+      detailsEl.textContent = `Site: ${site.name} | Total Pages: ${result.totalPages} | Size: ${sizeStr} | Date: ${formatDisplayDate(state.reportDate)}`;
     }
 
-    if (btnDownload) {
-      btnDownload.style.display = 'inline-flex';
-    }
-
+    if (btnDownload) btnDownload.style.display = 'inline-flex';
     if (modalSuccess) modalSuccess.classList.add('active');
 
-    showToast('Daily Cleaning Report PDF generated & saved to History!', 'success');
+    showToast(`${site.name} PDF generated & saved to History!`, 'success');
   } catch (err) {
     console.error('PDF Generation Error:', err);
     if (modalGen) modalGen.classList.remove('active');
@@ -1503,9 +1600,6 @@ async function handleGeneratePdfClick() {
   }
 }
 
-/**
- * Handles PDF Download
- */
 function handleDownloadPdfClick() {
   if (!state.lastGeneratedPdf) {
     showToast('Please generate the PDF report first.', 'warning');
@@ -1523,9 +1617,6 @@ function handleDownloadPdfClick() {
   showToast(`Downloading ${fileName}...`, 'success');
 }
 
-/**
- * App Initialization: Loads IndexedDB draft & past reports history
- */
 async function initApp() {
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
@@ -1536,21 +1627,24 @@ async function initApp() {
   }
 
   try {
-    state.reportHistory = await getReportHistory();
-    const lastDate = await getLastActiveDate();
+    const savedSiteId = await getLastActiveSite();
+    const activeSite = getSiteById(savedSiteId);
+    state.siteId = activeSite.id;
+    state.expandedFloors = new Set([activeSite.floors[0].id]);
+
+    state.reportHistory = await getReportHistory(activeSite.id);
+    const lastDate = await getLastActiveDate(activeSite.id);
     const activeDate = lastDate || getTodayYMD();
     state.reportDate = activeDate;
 
-    const draft = await loadDraft(activeDate);
-    const reconciled = draft ? reconcileFloors(draft.floors) : null;
-    if (reconciled) {
-      state.floors = reconciled;
-    }
+    const draft = await loadDraft(activeSite.id, activeDate);
+    const reconciled = draft ? reconcileFloorsForSite(activeSite, draft.floors) : null;
+    state.floors = reconciled || createEmptyFloors(activeSite);
 
     renderApp();
     const stats = getStats();
     if (stats.grandTotal > 0) {
-      showToast(`Restored draft for ${formatDisplayDate(activeDate)} (${stats.grandTotal} photos).`, 'info');
+      showToast(`Restored ${activeSite.name} draft for ${formatDisplayDate(activeDate)} (${stats.grandTotal} photos).`, 'info');
     }
   } catch (err) {
     console.warn('Draft initialization failed:', err);
@@ -1558,5 +1652,4 @@ async function initApp() {
   }
 }
 
-// Start application
 initApp();
