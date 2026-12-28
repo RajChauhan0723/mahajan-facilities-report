@@ -81,7 +81,9 @@ export async function generateDailyReportPDF({ site, reportDate, floors, onProgr
 
   const firstFloorName = floors[0]?.name || 'Ground Floor';
   const lastFloorName = floors[floors.length - 1]?.name || '';
-  const floorRangeLabel = `${firstFloorName} to ${lastFloorName} (${floors.length} Levels)`;
+  const floorRangeLabel = activeSite.coverageLabel || `${firstFloorName} to ${lastFloorName} (${floors.length} Levels)`;
+  const unitLabel = activeSite.unitLabel || 'Floor';
+  const unitLabelPlural = activeSite.unitLabelPlural || 'Floors';
 
   if (onProgress) onProgress({ step: 'cover', message: 'Creating Executive Cover Page...' });
 
@@ -91,6 +93,8 @@ export async function generateDailyReportPDF({ site, reportDate, floors, onProgr
   drawCoverPage(doc, {
     site: activeSite,
     isSingleMode,
+    unitLabel,
+    unitLabelPlural,
     formattedDate,
     floorRangeLabel,
     floorStats,
@@ -122,14 +126,14 @@ export async function generateDailyReportPDF({ site, reportDate, floors, onProgr
     doc.addPage();
     let currentY = 16;
 
-    currentY = drawFloorHeader(doc, activeSite.name, floor.name, marginX, currentY, contentWidth);
+    currentY = drawFloorHeader(doc, activeSite.name, floor.name, floor.group, marginX, currentY, contentWidth);
 
     if (isSingleMode) {
       currentY = await renderFloorSection(doc, {
         floorName: floor.name,
         badgeLabel: 'PHOTOS',
         sectionHeading: 'Cleaning Photos',
-        emptyMessage: 'No photos uploaded for this floor.',
+        emptyMessage: `No photos uploaded for this ${unitLabel.toLowerCase()}.`,
         badgeColor: ACCENT_BLUE,
         photos: floor.photos || [],
         currentY,
@@ -209,6 +213,8 @@ function drawCoverPage(
   {
     site,
     isSingleMode,
+    unitLabel,
+    unitLabelPlural,
     formattedDate,
     floorRangeLabel,
     floorStats,
@@ -283,7 +289,7 @@ function drawCoverPage(
   const kpis = isSingleMode
     ? [
         { label: 'REPORT DATE', val: formattedDate, color: NAVY_PRIMARY },
-        { label: 'FLOORS DOCUMENTED', val: `${floorsDocumented} / ${floorStats.length}`, color: ACCENT_BLUE },
+        { label: `${unitLabelPlural.toUpperCase()} DOCUMENTED`, val: `${floorsDocumented} / ${floorStats.length}`, color: ACCENT_BLUE },
         { label: 'TOTAL PHOTOS', val: String(grandTotalPhotos), color: GOLD_DARK }
       ]
     : [
@@ -327,15 +333,15 @@ function drawCoverPage(
   doc.setTextColor(...WHITE);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.2);
-  doc.text(`BUILDING FLOORS COVERED: ${floorRangeLabel}`, marginX + 4, y + 5.5);
+  doc.text(`COVERAGE: ${floorRangeLabel}`, marginX + 4, y + 5.5);
 
   y += 12;
 
-  // Executive Floor-Wise Breakdown Table
+  // Executive Breakdown Table
   doc.setTextColor(...NAVY_PRIMARY);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
-  doc.text('Floor-Wise Inspection Breakdown', marginX, y);
+  doc.text(`${unitLabel}-Wise Inspection Breakdown`, marginX, y);
 
   y += 4;
 
@@ -353,7 +359,7 @@ function drawCoverPage(
   const singleTotalX = marginX + 130;
 
   if (isSingleMode) {
-    doc.text('Floor Level', colX[0] + 3, y + 4.8);
+    doc.text(unitLabel === 'Area' ? 'Area / Section' : 'Floor Level', colX[0] + 3, y + 4.8);
     doc.text('Uploaded Photos', singleTotalX + 3, y + 4.8);
   } else {
     doc.text('Floor Level', colX[0] + 3, y + 4.8);
@@ -409,7 +415,7 @@ function drawCoverPage(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   doc.setTextColor(...NAVY_PRIMARY);
-  doc.text(`Grand Total (${floorStats.length} Floors)`, colX[0] + 3, y + 5.2);
+  doc.text(`Grand Total (${floorStats.length} ${unitLabelPlural})`, colX[0] + 3, y + 5.2);
 
   if (isSingleMode) {
     doc.setTextColor(...GOLD_DARK);
@@ -451,21 +457,22 @@ function drawCoverPage(
 /**
  * Draws the Main Floor Banner
  */
-function drawFloorHeader(doc, siteName, floorName, marginX, currentY, contentWidth) {
+function drawFloorHeader(doc, siteName, floorName, groupName, marginX, currentY, contentWidth) {
   doc.setFillColor(...NAVY_PRIMARY);
   doc.roundedRect(marginX, currentY, contentWidth, 10, 1.5, 1.5, 'F');
   doc.setFillColor(...GOLD_PRIMARY);
   doc.rect(marginX, currentY + 8.5, contentWidth, 1.5, 'F');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
+  doc.setFontSize(12.5);
   doc.setTextColor(...WHITE);
   doc.text(floorName.toUpperCase(), marginX + 5, currentY + 6.5);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
   doc.setTextColor(...GOLD_LIGHT);
-  doc.text(siteName, marginX + contentWidth - 5, currentY + 6.3, { align: 'right' });
+  const rightText = groupName ? `${siteName} • ${groupName}` : siteName;
+  doc.text(rightText, marginX + contentWidth - 5, currentY + 6.3, { align: 'right' });
 
   return currentY + 14;
 }

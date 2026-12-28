@@ -29,11 +29,31 @@ const state = {
   lastGeneratedPdf: null,
   isGenerating: false,
   isSidebarOpen: false,
+  isSitesDropdownOpen: false,
   reportHistory: [], // Stored past days' reports for the active site
   historyFilterDate: ''
 };
 
 let globalListenersAttached = false;
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function cloneFloorsSnapshot(floors) {
+  return floors.map((f) => {
+    const copy = { ...f };
+    if (Array.isArray(f.photos)) copy.photos = f.photos.map((p) => ({ ...p }));
+    if (Array.isArray(f.generalPhotos)) copy.generalPhotos = f.generalPhotos.map((p) => ({ ...p }));
+    if (Array.isArray(f.washroomPhotos)) copy.washroomPhotos = f.washroomPhotos.map((p) => ({ ...p }));
+    return copy;
+  });
+}
 
 // PWA Install State
 let deferredInstallPrompt = null;
@@ -205,6 +225,7 @@ async function switchSite(nextSiteId) {
   state.expandedFloors = new Set([nextSite.floors[0].id]);
   state.lastGeneratedPdf = null;
   state.isSidebarOpen = false;
+  state.isSitesDropdownOpen = false;
   document.body.classList.remove('drawer-open');
 
   refreshEntireUI();
@@ -216,10 +237,15 @@ async function switchSite(nextSiteId) {
   }
 }
 
+function getSiteIcon(site) {
+  if (site.id === 'aristo-akalpya') return '🏬';
+  if (site.mode === 'single') return '🏢';
+  return '🏫';
+}
+
 function renderSidebarSites() {
   return SITES_CONFIG.map((site) => {
     const isActive = site.id === state.siteId;
-    const icon = site.mode === 'single' ? '🏢' : '🏫';
     return `
       <button
         type="button"
@@ -228,10 +254,10 @@ function renderSidebarSites() {
         data-site-id="${site.id}"
         aria-current="${isActive ? 'page' : 'false'}"
       >
-        <span class="sidebar-site-icon">${icon}</span>
+        <span class="sidebar-site-icon">${getSiteIcon(site)}</span>
         <span class="sidebar-site-info">
-          <span class="sidebar-site-name">${site.name}</span>
-          <span class="sidebar-site-meta">${site.subtitle}</span>
+          <span class="sidebar-site-name">${escapeHtml(site.name)}</span>
+          <span class="sidebar-site-meta">${escapeHtml(site.subtitle)}</span>
         </span>
         ${isActive ? '<span class="sidebar-active-dot" aria-hidden="true"></span>' : ''}
       </button>
@@ -240,9 +266,14 @@ function renderSidebarSites() {
 }
 
 function renderKpiCards(site, stats, displayDate) {
+  const unitLabel = site.unitLabel || 'Floor';
+  const unitLabelPlural = site.unitLabelPlural || 'Floors';
   const firstFloor = site.floors[0]?.name || 'Ground Floor';
   const lastFloor = site.floors[site.floors.length - 1]?.name || '';
-  const floorRange = `${firstFloor.replace(' Floor', '')} to ${lastFloor}`;
+  const floorRange =
+    unitLabel === 'Area'
+      ? 'Block A, B & Extra'
+      : `${firstFloor.replace(' Floor', '')} to ${lastFloor}`;
   const totalCap = site.floors.length * site.maxPhotosPerFloor;
 
   if (site.mode === 'single') {
@@ -254,19 +285,19 @@ function renderKpiCards(site, stats, displayDate) {
       </div>
 
       <div class="kpi-card">
-        <span class="kpi-label">Total Floors</span>
+        <span class="kpi-label">Total ${unitLabelPlural}</span>
         <span class="kpi-value">${site.floors.length}</span>
         <span class="kpi-sub">${floorRange}</span>
       </div>
 
       <div class="kpi-card kpi-accent-blue">
-        <span class="kpi-label">Floors Done</span>
+        <span class="kpi-label">${unitLabelPlural} Done</span>
         <span class="kpi-value" id="kpi-floors-done-val">${stats.floorsWithPhotos}/${site.floors.length}</span>
         <span class="kpi-sub">With Photos</span>
       </div>
 
       <div class="kpi-card kpi-accent-teal">
-        <span class="kpi-label">Per Floor Limit</span>
+        <span class="kpi-label">Per ${unitLabel} Limit</span>
         <span class="kpi-value">${site.maxPhotosPerFloor}</span>
         <span class="kpi-sub">Single Section</span>
       </div>
@@ -323,6 +354,9 @@ function renderApp() {
   const displayDate = formatDisplayDate(state.reportDate);
   const totalFloors = site.floors.length;
 
+  const unitLabelPlural = site.unitLabelPlural || 'Floors';
+  const unitLabelLower = (site.unitLabel || 'Floor').toLowerCase();
+
   app.innerHTML = `
     <div class="app-shell">
       <!-- Mobile Backdrop for Sidebar Drawer -->
@@ -339,10 +373,30 @@ function renderApp() {
           <button type="button" id="btn-close-sidebar" class="sidebar-close-btn" aria-label="Close Sites Menu">&times;</button>
         </div>
 
-        <div class="sidebar-section-label">SITES (${SITES_CONFIG.length})</div>
-        <nav class="sidebar-sites-list">
-          ${renderSidebarSites()}
-        </nav>
+        <!-- Collapsible Sites Dropdown -->
+        <div class="sidebar-dropdown ${state.isSitesDropdownOpen ? 'open' : ''}" id="sites-dropdown-group">
+          <button
+            type="button"
+            id="btn-toggle-sites-dropdown"
+            class="sidebar-dropdown-trigger"
+            aria-expanded="${state.isSitesDropdownOpen ? 'true' : 'false'}"
+            aria-controls="sidebar-sites-panel"
+          >
+            <span class="sidebar-dropdown-icon">📍</span>
+            <span class="sidebar-dropdown-text">
+              <span class="sidebar-dropdown-title">All Sites</span>
+              <span class="sidebar-dropdown-sub">${escapeHtml(site.name)}</span>
+            </span>
+            <span class="sidebar-dropdown-count">${SITES_CONFIG.length}</span>
+            <span class="sidebar-dropdown-arrow" aria-hidden="true">▼</span>
+          </button>
+
+          <nav id="sidebar-sites-panel" class="sidebar-sites-panel">
+            <div class="sidebar-sites-list">
+              ${renderSidebarSites()}
+            </div>
+          </nav>
+        </div>
 
         <div class="sidebar-divider"></div>
 
@@ -452,7 +506,7 @@ function renderApp() {
           <!-- Progress Tracking Banner -->
           <section class="progress-container">
             <div class="progress-header">
-              <span>Inspection Progress: <strong id="progress-floor-count">${stats.floorsWithPhotos} of ${totalFloors} Floors Documented</strong></span>
+              <span>Inspection Progress: <strong id="progress-floor-count">${stats.floorsWithPhotos} of ${totalFloors} ${unitLabelPlural} Documented</strong></span>
               <span id="progress-percent">${Math.round((stats.floorsWithPhotos / totalFloors) * 100)}%</span>
             </div>
             <div class="progress-track">
@@ -475,7 +529,7 @@ function renderApp() {
           <!-- Quick Jump Navigation -->
           <section class="quick-nav-container">
             <div class="quick-nav-header">
-              <h2 class="section-heading">Floor Navigation (${totalFloors} Levels)</h2>
+              <h2 class="section-heading">${site.unitLabel || 'Floor'} Navigation (${totalFloors} ${unitLabelPlural})</h2>
               <div class="nav-actions">
                 <button id="btn-expand-all" class="btn-ghost-sm">Expand All</button>
                 <button id="btn-collapse-all" class="btn-ghost-sm">Collapse All</button>
@@ -559,7 +613,7 @@ function renderApp() {
           <button class="modal-close-btn" id="btn-close-clear-modal">&times;</button>
         </div>
         <div class="modal-body">
-          <p>This will permanently remove photos for <strong>${site.name}</strong> on <strong>${displayDate}</strong> across all ${totalFloors} floors and reset today's sheet.</p>
+          <p>This will permanently remove photos for <strong>${site.name}</strong> on <strong>${displayDate}</strong> across all ${totalFloors} ${unitLabelLower}s and reset today's sheet.</p>
           <p style="margin-top: 10px; font-weight: 700; color: #b91c1c;">Are you sure you want to proceed?</p>
         </div>
         <div class="modal-footer">
@@ -786,26 +840,52 @@ function renderFloorHeaderBadges(site, floor) {
 
 function renderFloorCards() {
   const site = getActiveSite();
+  const unitLabel = site.unitLabel || 'Floor';
+  let lastGroup = null;
+
   return state.floors
     .map((floor, index) => {
       const isExpanded = state.expandedFloors.has(floor.id);
+      let groupHeaderHtml = '';
+
+      if (floor.group && floor.group !== lastGroup) {
+        lastGroup = floor.group;
+        const groupCount = state.floors.filter((f) => f.group === floor.group).length;
+        groupHeaderHtml = `
+          <div class="group-section-heading">
+            <span class="group-section-title">${escapeHtml(floor.group.toUpperCase())}</span>
+            <span class="group-section-count">${groupCount} ${groupCount === 1 ? 'Area' : 'Areas'}</span>
+          </div>
+        `;
+      }
+
+      const numBadgeLabel = floor.group ? floor.group.toUpperCase() : `LEVEL ${index + 1}`;
+      const numBadgeClass =
+        floor.group === 'Block A'
+          ? 'floor-num-badge group-a'
+          : floor.group === 'Block B'
+            ? 'floor-num-badge group-b'
+            : floor.group === 'Extra Area'
+              ? 'floor-num-badge group-extra'
+              : 'floor-num-badge';
 
       const panelsHtml =
         site.mode === 'single'
           ? `<div class="sections-row single-section">
-               ${renderSectionPanel(floor, 'single', 'Cleaning Photos', 'panel-single', '📷', site.maxPhotosPerFloor)}
+               ${renderSectionPanel(floor, 'single', 'Cleaning Photos', 'panel-single', '📷', site.maxPhotosPerFloor, unitLabel)}
              </div>`
           : `<div class="sections-row">
-               ${renderSectionPanel(floor, 'general', 'Section A — General Cleaning Photos', 'panel-general', '🧹', site.maxPhotosPerSection)}
-               ${renderSectionPanel(floor, 'washroom', 'Section B — Washroom Cleaning Photos', 'panel-washroom', '🧻', site.maxPhotosPerSection)}
+               ${renderSectionPanel(floor, 'general', 'Section A — General Cleaning Photos', 'panel-general', '🧹', site.maxPhotosPerSection, unitLabel)}
+               ${renderSectionPanel(floor, 'washroom', 'Section B — Washroom Cleaning Photos', 'panel-washroom', '🧻', site.maxPhotosPerSection, unitLabel)}
              </div>`;
 
       return `
+        ${groupHeaderHtml}
         <div class="floor-card ${isExpanded ? 'expanded' : ''}" id="floor-card-${floor.id}" data-floor-id="${floor.id}">
           <div class="floor-card-header" data-toggle-floor="${floor.id}">
             <div class="floor-header-left">
-              <span class="floor-num-badge">LEVEL ${index + 1}</span>
-              <h3 class="floor-title">${floor.name}</h3>
+              <span class="${numBadgeClass}">${numBadgeLabel}</span>
+              <h3 class="floor-title">${escapeHtml(floor.name)}</h3>
               <div class="floor-header-badges">
                 ${renderFloorHeaderBadges(site, floor)}
               </div>
@@ -822,12 +902,12 @@ function renderFloorCards() {
     .join('');
 }
 
-function renderSectionPanel(floor, sectionKey, title, panelClass, icon, maxPhotos) {
+function renderSectionPanel(floor, sectionKey, title, panelClass, icon, maxPhotos, unitLabel = 'Floor') {
   const photos = getFloorSectionPhotos(floor, sectionKey);
   const count = photos.length;
   const isFull = count >= maxPhotos;
   const badgeClass = isFull ? 'limit-reached' : count > 0 ? 'has-photos' : '';
-  const limitLabel = sectionKey === 'single' ? 'floor' : 'section';
+  const limitLabel = sectionKey === 'single' ? unitLabel : 'Section';
 
   return `
     <div class="section-panel ${panelClass}">
@@ -843,7 +923,7 @@ function renderSectionPanel(floor, sectionKey, title, panelClass, icon, maxPhoto
 
       <div class="upload-dropzone" data-floor="${floor.id}" data-section="${sectionKey}" id="dropzone-${floor.id}-${sectionKey}">
         <div class="dropzone-icon">📷</div>
-        <p class="dropzone-prompt">${isFull ? `${limitLabel === 'floor' ? 'Floor' : 'Section'} limit reached (${maxPhotos}/${maxPhotos})` : 'Upload or Drag Cleaning Photos Here'}</p>
+        <p class="dropzone-prompt">${isFull ? `${limitLabel} limit reached (${maxPhotos}/${maxPhotos})` : 'Upload or Drag Cleaning Photos Here'}</p>
         <p class="dropzone-hint">Accepts JPG, JPEG, PNG, WEBP (Max ${maxPhotos} photos)</p>
 
         <div class="upload-buttons">
@@ -876,15 +956,15 @@ function renderSectionPanel(floor, sectionKey, title, panelClass, icon, maxPhoto
       </div>
 
       <div class="thumbnails-grid" id="grid-${floor.id}-${sectionKey}">
-        ${renderThumbnailCards(floor.id, sectionKey, photos)}
+        ${renderThumbnailCards(floor.id, sectionKey, photos, unitLabel)}
       </div>
     </div>
   `;
 }
 
-function renderThumbnailCards(floorId, sectionKey, photos) {
+function renderThumbnailCards(floorId, sectionKey, photos, unitLabel = 'Floor') {
   if (!photos || photos.length === 0) {
-    const label = sectionKey === 'single' ? 'this floor' : 'this section';
+    const label = sectionKey === 'single' ? `this ${unitLabel.toLowerCase()}` : 'this section';
     return `<div class="empty-thumbs-notice" style="grid-column: 1 / -1;">No photos uploaded yet for ${label}.</div>`;
   }
 
@@ -892,14 +972,15 @@ function renderThumbnailCards(floorId, sectionKey, photos) {
     .map((photo, index) => {
       const seqNumber = String(index + 1).padStart(2, '0');
       const sizeStr = formatBytes(photo.originalSize);
+      const safeName = escapeHtml(photo.name || 'photo');
       return `
-        <div class="photo-thumb-card" data-photo-id="${photo.id}">
-          <div class="thumb-img-wrapper" data-action="lightbox" data-url="${photo.dataUrl}" data-title="${photo.name}" data-seq="#${seqNumber}">
-            <img src="${photo.dataUrl}" alt="${photo.name}" class="thumb-img" loading="lazy" />
+        <div class="photo-thumb-card" data-photo-id="${escapeHtml(photo.id)}">
+          <div class="thumb-img-wrapper" data-action="lightbox" data-url="${photo.dataUrl}" data-title="${safeName}" data-seq="#${seqNumber}">
+            <img src="${photo.dataUrl}" alt="${safeName}" class="thumb-img" loading="lazy" />
             <div class="thumb-seq-badge">#${seqNumber}</div>
-            <button type="button" class="thumb-btn-remove" data-action="remove-photo" data-floor="${floorId}" data-section="${sectionKey}" data-photo-id="${photo.id}" title="Remove Photo">&times;</button>
+            <button type="button" class="thumb-btn-remove" data-action="remove-photo" data-floor="${floorId}" data-section="${sectionKey}" data-photo-id="${escapeHtml(photo.id)}" title="Remove Photo">&times;</button>
           </div>
-          <div class="thumb-caption" title="${photo.name} (${sizeStr})">${photo.name}</div>
+          <div class="thumb-caption" title="${safeName} (${sizeStr})">${safeName}</div>
         </div>
       `;
     })
@@ -1026,6 +1107,17 @@ function attachGlobalDocumentListeners() {
  * Attach DOM Event Handlers (re-bound after renderApp)
  */
 function attachEventListeners() {
+  // Collapsible Sites Dropdown inside sidebar
+  const btnToggleSites = document.getElementById('btn-toggle-sites-dropdown');
+  const sitesDropdownGroup = document.getElementById('sites-dropdown-group');
+  if (btnToggleSites && sitesDropdownGroup) {
+    btnToggleSites.addEventListener('click', () => {
+      state.isSitesDropdownOpen = !state.isSitesDropdownOpen;
+      sitesDropdownGroup.classList.toggle('open', state.isSitesDropdownOpen);
+      btnToggleSites.setAttribute('aria-expanded', String(state.isSitesDropdownOpen));
+    });
+  }
+
   // Mobile Sidebar Toggle + swipe-left to close
   const btnOpenSidebar = document.getElementById('btn-open-sidebar');
   const btnCloseSidebar = document.getElementById('btn-close-sidebar');
@@ -1389,7 +1481,8 @@ function attachEventListeners() {
     btnModalNewDay.addEventListener('click', async () => {
       const site = getActiveSite();
       modalSuccess.classList.remove('active');
-      const d = new Date(state.reportDate);
+      const [y, m, day] = state.reportDate.split('-').map(Number);
+      const d = new Date(y, m - 1, day);
       d.setDate(d.getDate() + 1);
       const nextYMD = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
@@ -1417,9 +1510,10 @@ async function handleFilesUpload(floorId, sectionKey, files) {
   const maxPhotos = sectionKey === 'single' ? site.maxPhotosPerFloor : site.maxPhotosPerSection;
   const targetPhotos = getFloorSectionPhotos(floor, sectionKey);
   const remainingSlots = maxPhotos - targetPhotos.length;
+  const unitLower = (site.unitLabel || 'Floor').toLowerCase();
 
   if (remainingSlots <= 0) {
-    showToast(`Maximum limit of ${maxPhotos} photos reached for this ${sectionKey === 'single' ? 'floor' : 'section'}.`, 'warning');
+    showToast(`Maximum limit of ${maxPhotos} photos reached for this ${sectionKey === 'single' ? unitLower : 'section'}.`, 'warning');
     return;
   }
 
@@ -1497,9 +1591,10 @@ function refreshSectionUI(floorId, sectionKey) {
   const count = photos.length;
   const isFull = count >= maxPhotos;
 
+  const unitLabel = site.unitLabel || 'Floor';
   const grid = document.getElementById(`grid-${floorId}-${sectionKey}`);
   if (grid) {
-    grid.innerHTML = renderThumbnailCards(floorId, sectionKey, photos);
+    grid.innerHTML = renderThumbnailCards(floorId, sectionKey, photos, unitLabel);
   }
 
   const badge = document.getElementById(`badge-${floorId}-${sectionKey}`);
@@ -1512,7 +1607,7 @@ function refreshSectionUI(floorId, sectionKey) {
   if (dropzone) {
     const promptEl = dropzone.querySelector('.dropzone-prompt');
     if (promptEl) {
-      const label = sectionKey === 'single' ? 'Floor' : 'Section';
+      const label = sectionKey === 'single' ? unitLabel : 'Section';
       promptEl.textContent = isFull
         ? `${label} limit reached (${maxPhotos}/${maxPhotos})`
         : 'Upload or Drag Cleaning Photos Here';
@@ -1557,7 +1652,8 @@ function updateGlobalStatsUI() {
   if (kpiTot) kpiTot.textContent = stats.grandTotal;
 
   const progressCount = document.getElementById('progress-floor-count');
-  if (progressCount) progressCount.textContent = `${stats.floorsWithPhotos} of ${totalFloors} Floors Documented`;
+  const unitLabelPlural = site.unitLabelPlural || 'Floors';
+  if (progressCount) progressCount.textContent = `${stats.floorsWithPhotos} of ${totalFloors} ${unitLabelPlural} Documented`;
 
   const percent = Math.round((stats.floorsWithPhotos / totalFloors) * 100);
   const progressPercent = document.getElementById('progress-percent');
@@ -1643,7 +1739,7 @@ async function handleGeneratePdfClick() {
         totalPages: result.totalPages,
         fileName: result.fileName,
         pdfBlob: result.blob,
-        floors: JSON.parse(JSON.stringify(state.floors))
+        floors: cloneFloorsSnapshot(state.floors)
       };
       await saveReportToHistory(historyRecord);
       state.reportHistory = await getReportHistory(site.id);

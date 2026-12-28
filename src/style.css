@@ -2109,10 +2109,168 @@ body.drawer-open {
   padding: 0 6px 8px;
 }
 
+/* Collapsible Sites Dropdown in Sidebar */
+.sidebar-dropdown {
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebar-dropdown-trigger {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(212, 175, 55, 0.55);
+  border-left: 4px solid var(--gold-500);
+  color: var(--white);
+  border-radius: var(--radius-md);
+  padding: 11px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  font-family: inherit;
+  text-align: left;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.sidebar-dropdown-trigger:hover {
+  background: rgba(197, 155, 39, 0.18);
+  border-color: var(--gold-400);
+}
+
+.sidebar-dropdown.open .sidebar-dropdown-trigger {
+  background: rgba(197, 155, 39, 0.18);
+  border-color: var(--gold-400);
+  border-bottom-left-radius: 6px;
+  border-bottom-right-radius: 6px;
+}
+
+.sidebar-dropdown-icon {
+  font-size: 18px;
+  flex-shrink: 0;
+}
+
+.sidebar-dropdown-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.sidebar-dropdown-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--white);
+  letter-spacing: 0.3px;
+  line-height: 1.2;
+}
+
+.sidebar-dropdown-sub {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--gold-200);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+
+.sidebar-dropdown-count {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--gold-500);
+  color: var(--navy-950);
+  font-size: 11px;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sidebar-dropdown-arrow {
+  font-size: 11px;
+  color: var(--gold-300);
+  transition: transform 0.22s ease;
+  flex-shrink: 0;
+}
+
+.sidebar-dropdown.open .sidebar-dropdown-arrow {
+  transform: rotate(180deg);
+}
+
+.sidebar-sites-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.24s cubic-bezier(0.22, 1, 0.36, 1), margin-top 0.24s ease;
+  overflow: hidden;
+  margin-top: 0;
+}
+
+.sidebar-dropdown.open .sidebar-sites-panel {
+  grid-template-rows: 1fr;
+  margin-top: 8px;
+}
+
+.sidebar-sites-panel > .sidebar-sites-list {
+  min-height: 0;
+  overflow: hidden;
+}
+
 .sidebar-sites-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
+}
+
+/* Group headings & block badges (Aristo Akalpya: Block A, Block B, Extra Area) */
+.group-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 18px 2px 10px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  background: linear-gradient(90deg, var(--navy-900) 0%, var(--navy-700) 100%);
+  border-left: 4px solid var(--gold-500);
+  color: var(--white);
+  box-shadow: var(--shadow-sm);
+}
+
+.group-section-heading:first-child {
+  margin-top: 4px;
+}
+
+.group-section-title {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  color: var(--gold-200);
+}
+
+.group-section-count {
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.floor-num-badge.group-a {
+  background: linear-gradient(135deg, #0c2340 0%, #1d4ed8 100%);
+  color: #ffffff;
+  border-color: #93c5fd;
+}
+
+.floor-num-badge.group-b {
+  background: linear-gradient(135deg, #07172b 0%, #155e75 100%);
+  color: #e0f2fe;
+  border-color: #67e8f9;
+}
+
+.floor-num-badge.group-extra {
+  background: linear-gradient(135deg, #78590c 0%, #c59b27 100%);
+  color: #050e1a;
+  border-color: #fef3c7;
 }
 
 .sidebar-site-item {
